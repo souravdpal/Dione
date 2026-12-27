@@ -133,7 +133,12 @@ def _installation_token(owner: str, repo: str) -> str:
         if cached and cached.get("exp", 0) > now + 60 and cached.get("token"):
             return cached["token"]
         jwt = _mint_jwt(app_id, pem)
-        inst = _gh(f"{GH_API}/repos/{urllib.parse.quote(owner)}/{urllib.parse.quote(repo)}/installation", jwt)
+        try:
+            inst = _gh(f"{GH_API}/repos/{urllib.parse.quote(owner)}/{urllib.parse.quote(repo)}/installation", jwt)
+        except RuntimeError as e:
+            if "404" in str(e):
+                raise RuntimeError(f"Repository '{owner}/{repo}' was not found or the GitHub App is not installed on it. Call github_list_repos to see accessible repos.")
+            raise
         tok = _gh(f"{GH_API}/app/installations/{inst['id']}/access_tokens", jwt, method="POST")["token"]
         cache[tok_key] = {"token": tok, "exp": now + 1500}
         _write_cache(cache)
@@ -230,14 +235,23 @@ def github_list_files(repo: str, path: str = "", branch: str = ""):
     owner, name = _split_repo(repo)
     tok = _installation_token(owner, name)
     fp = path.strip("/")
+    q_owner = urllib.parse.quote(owner, safe="")
+    q_name = urllib.parse.quote(name, safe="")
+    q_fp = urllib.parse.quote(fp, safe="/")
     ref = branch or WORKING_BRANCH
-    url = f"{GH_API}/repos/{owner}/{name}/contents/{fp}?ref={urllib.parse.quote(ref, safe='/')}" if fp else f"{GH_API}/repos/{owner}/{name}/contents?ref={urllib.parse.quote(ref, safe='/')}"
+    base_url = f"{GH_API}/repos/{q_owner}/{q_name}/contents/{q_fp}" if fp else f"{GH_API}/repos/{q_owner}/{q_name}/contents"
+    url = f"{base_url}?ref={urllib.parse.quote(ref, safe='/')}"
     try:
         d = _gh(url, tok)
     except RuntimeError as e:
         if "404" in str(e):
-            url = f"{GH_API}/repos/{owner}/{name}/contents/{fp}" if fp else f"{GH_API}/repos/{owner}/{name}/contents"
-            d = _gh(url, tok)
+            try:
+                d = _gh(base_url, tok)
+                ref = _default_branch(owner, name, tok)
+            except RuntimeError as e2:
+                if "404" in str(e2):
+                    return {"ok": False, "error": f"Path '{fp or '/'}' not found in {owner}/{name} (tried branch '{ref}' and default branch)."}
+                raise
         else:
             raise
     if isinstance(d, dict):
@@ -255,14 +269,23 @@ def github_get_file(repo: str, path: str, branch: str = ""):
     owner, name = _split_repo(repo)
     tok = _installation_token(owner, name)
     fp = path.strip("/")
+    q_owner = urllib.parse.quote(owner, safe="")
+    q_name = urllib.parse.quote(name, safe="")
+    q_fp = urllib.parse.quote(fp, safe="/")
     ref = branch or WORKING_BRANCH
-    url = f"{GH_API}/repos/{owner}/{name}/contents/{fp}?ref={urllib.parse.quote(ref, safe='/')}" if fp else f"{GH_API}/repos/{owner}/{name}/contents?ref={urllib.parse.quote(ref, safe='/')}"
+    base_url = f"{GH_API}/repos/{q_owner}/{q_name}/contents/{q_fp}" if fp else f"{GH_API}/repos/{q_owner}/{q_name}/contents"
+    url = f"{base_url}?ref={urllib.parse.quote(ref, safe='/')}"
     try:
         d = _gh(url, tok)
     except RuntimeError as e:
         if "404" in str(e):
-            url = f"{GH_API}/repos/{owner}/{name}/contents/{fp}" if fp else f"{GH_API}/repos/{owner}/{name}/contents"
-            d = _gh(url, tok)
+            try:
+                d = _gh(base_url, tok)
+                ref = _default_branch(owner, name, tok)
+            except RuntimeError as e2:
+                if "404" in str(e2):
+                    return {"ok": False, "error": f"File '{fp or '/'}' not found in {owner}/{name} (tried branch '{ref}' and default branch)."}
+                raise
         else:
             raise
     if isinstance(d, list):

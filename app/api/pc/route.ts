@@ -46,7 +46,7 @@ export async function POST(request: Request) {
   const body = (await request.json().catch(() => ({}))) as { command?: string; cwd?: string };
   try {
     const res = await runReadOnlyCmd(String(body.command || ""), body.cwd, roots);
-    return NextResponse.json({ ok: true, ...res });
+    return NextResponse.json({ ok: res.exitCode === 0, ...res });
   } catch (err) {
     return NextResponse.json({ ok: false, error: err instanceof Error ? err.message : "Command failed." }, { status: 400 });
   }

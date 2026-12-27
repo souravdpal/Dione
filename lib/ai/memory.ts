@@ -509,10 +509,14 @@ function ensureAgentTaskStatesTable() {
 }
 
 export function setAgentTaskState(userId: number, sessionId: string, status: AgentTaskStatus, detail = "") {
+  try {
   ensureAgentTaskStatesTable().prepare(`INSERT INTO agent_task_states (user_id, session_id, status, detail, updated_at)
     VALUES (?, ?, ?, ?, datetime('now'))
     ON CONFLICT(user_id, session_id) DO UPDATE SET status = excluded.status, detail = excluded.detail, updated_at = datetime('now')`)
     .run(userId, sessionId, status, detail.slice(0, 500));
+  } catch (err: any) {
+    if (err?.code !== "SQLITE_CONSTRAINT_FOREIGNKEY") throw err;
+  }
 }
 
 export function getAgentTaskState(userId: number, sessionId: string): AgentTaskState | undefined {

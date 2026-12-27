@@ -31,7 +31,7 @@ Conversations belong to the signed-in account. Memories are scoped by mode and, 
 
 ### Optional local PC bridge
 
-Configure host folders in **Settings → Read-only host paths** to browse files and preview supported images, audio, video, PDFs, and text. Dione also has host-command tools with low, medium, and high risk classification and interactive approval for commands outside the read-only allowlist.
+Host PC access is disabled unless the operator sets `HINA_PC_OWNER_USER_ID` to the numeric ID of the trusted local account. Find the ID from `/api/auth/me` while signed in, set the variable in Dione's environment, and restart the app. Only that account can configure folders in **Settings → Read-only host paths** or use the host-command tools to browse files and preview supported images, audio, video, PDFs, and text. Other registered accounts cannot grant themselves host access.
 
 Host command approval is a user confirmation step, not an operating-system sandbox. Approved commands run on the Dione host with the app process's operating-system access. Only enable this feature on a machine and account you trust.
 

@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { HinaLogo } from "../brand/HinaLogo";
+import { DioneAvatar } from "../brand/DioneAvatar";
 import { AudioLines, Check, Copy, Download, ExternalLink, File as FileIcon, Loader2, Pencil, Play, RotateCcw, Search, Sparkles, User, X } from "lucide-react";
 import { RichMessageContent } from "./RichMessageContent";
 import { CHAT_MODES, Message, SkillGuiArtifact } from "./types";
@@ -19,6 +19,7 @@ interface MessageBubbleProps {
   message: Message;
   conversationId?: string;
   isStreaming?: boolean;
+  isLatestAssistant?: boolean;
   interactiveActive?: boolean;
   onRegenerate?: () => void;
   onContinue?: () => void;
@@ -67,6 +68,7 @@ export function MessageBubble({
   message,
   conversationId,
   isStreaming = false,
+  isLatestAssistant = false,
   interactiveActive = false,
   onRegenerate,
   onContinue,
@@ -309,8 +311,24 @@ export function MessageBubble({
           />
         </button>
       ) : (
-        <div className="mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center">
-          <HinaLogo size={44} className="h-11 w-11 object-contain" />
+        <div className={isLatestAssistant || isActivelyWorking ? "sticky top-4 self-start mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center" : "mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center"}>
+          {isLatestAssistant || isActivelyWorking ? (
+            <DioneAvatar
+              state={
+                (message.activityFeed ?? []).some((e) => e.kind === "tool" && e.status === "running") ||
+                (message.activity ?? []).some((t) => t.status === "running")
+                  ? "tool"
+                  : isStreaming && message.content.trim()
+                    ? "streaming"
+                    : isActivelyWorking
+                      ? "thinking"
+                      : "idle"
+              }
+              size={44}
+            />
+          ) : (
+            <DioneAvatar state="idle" animated={false} size={40} />
+          )}
         </div>
       )}
 
@@ -365,9 +383,13 @@ export function MessageBubble({
             {message.timestamp}
           </span>
           {isStreaming && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 dark:bg-indigo-500/15 px-2 py-0.5 text-[10px] font-medium text-indigo-600 dark:text-indigo-300">
-              <span className="h-1.5 w-1.5 rounded-full bg-indigo-500 animate-pulse" />
-              Streaming
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-violet-500/20 bg-violet-50 px-2 py-0.5 text-[10px] font-medium text-violet-700 dark:border-violet-400/25 dark:bg-violet-500/15 dark:text-violet-200">
+              <span className="inline-flex items-center gap-0.5" aria-hidden="true">
+                <span className="thinking-wave-dot h-1 w-1 rounded-full bg-violet-400" style={{ animationDelay: "0ms" }} />
+                <span className="thinking-wave-dot h-1 w-1 rounded-full bg-indigo-400" style={{ animationDelay: "150ms" }} />
+                <span className="thinking-wave-dot h-1 w-1 rounded-full bg-violet-300" style={{ animationDelay: "300ms" }} />
+              </span>
+              <span className="thinking-shimmer">Responding…</span>
             </span>
           )}
         </div>
@@ -387,7 +409,7 @@ export function MessageBubble({
 
         {/* Rich message card — only rendered once text or skill artifacts exist */}
         {hasMessageCardContent && (
-          <div className="pt-0.5 text-[15px] leading-7 text-zinc-800 dark:text-[#e3e3e3]">
+          <div className="response-stream-enter pt-0.5 text-[15px] leading-7 text-zinc-800 dark:text-[#e3e3e3]">
             {message.skillArtifacts?.length ? (
               <SkillArtifacts
                 onSendPrompt={onVisionFollowup}

@@ -179,8 +179,12 @@ export function LocalPlayer({ artifact }: { artifact: SkillGuiArtifact }) {
   const moveMiniDrag = (e: React.PointerEvent) => {
     if (!dragRef.current) return;
     if (Math.hypot(e.clientX - dragRef.current.sx, e.clientY - dragRef.current.sy) > 4) draggedRef.current = true;
-    const x = Math.min(Math.max(8, e.clientX - dragRef.current.dx), window.innerWidth - 340);
-    const y = Math.min(Math.max(8, e.clientY - dragRef.current.dy), window.innerHeight - 210);
+    const width = frameRef.current?.offsetWidth || 340;
+    const height = frameRef.current?.offsetHeight || 200;
+    const maxX = Math.max(8, window.innerWidth - width - 8);
+    const maxY = Math.max(8, window.innerHeight - height - 8);
+    const x = Math.min(Math.max(8, e.clientX - dragRef.current.dx), maxX);
+    const y = Math.min(Math.max(8, e.clientY - dragRef.current.dy), maxY);
     setMiniPos({ x, y });
   };
   const endMiniDrag = () => { dragRef.current = null; };
@@ -1195,7 +1199,7 @@ export function LocalPlayer({ artifact }: { artifact: SkillGuiArtifact }) {
           <span className="truncate text-[11px] font-medium text-white/95">⋮⋮ {streamTitle}</span>
           <div className="flex shrink-0 items-center gap-1" onPointerDown={(e) => e.stopPropagation()}>
             <button type="button" onClick={() => setPlayerMode("music")} title="Switch to Music disc" className="rounded-md bg-white/15 px-1.5 py-0.5 text-[10px] hover:bg-white/25">♪</button>
-            <button type="button" onClick={() => { setMiniPos(null); frameRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }); }} title="Back to player" className="rounded-md bg-white/15 px-1.5 py-0.5 text-[10px] hover:bg-white/25">⤢</button>
+            <button type="button" onClick={() => { setMiniPos(null); anchorRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }); }} title="Back to player" className="rounded-md bg-white/15 px-1.5 py-0.5 text-[10px] hover:bg-white/25">⤢</button>
             <button type="button" onClick={() => { videoRef.current?.pause(); }} title="Pause" className="rounded-md bg-white/15 px-1.5 py-0.5 text-[10px] hover:bg-rose-500/40">×</button>
           </div>
         </div>
@@ -1277,6 +1281,7 @@ export function LocalPlayer({ artifact }: { artifact: SkillGuiArtifact }) {
 
       {/* Top overlay header (fades out during playback like YouTube) */}
       <header
+        style={isMiniVideo ? { display: "none" } : undefined}
         onMouseEnter={() => { controlsHoveredRef.current = true; setControlsVisible(true); }}
         onMouseLeave={() => { controlsHoveredRef.current = false; bumpControlsVisibility(); }}
         className={`absolute top-0 inset-x-0 z-20 flex items-center gap-3 bg-gradient-to-b from-black/85 via-black/45 to-transparent px-3.5 pt-2.5 pb-6 transition-opacity duration-300 sm:px-4 ${

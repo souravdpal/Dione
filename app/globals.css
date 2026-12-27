@@ -198,10 +198,10 @@
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
-.agent-note { animation: agent-note-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.agent-note { animation: agent-note-in 220ms cubic-bezier(0.22, 1, 0.36, 1); }
 .thinking-orbit { display: inline-flex; animation: thinking-glow 1.8s ease-in-out infinite; }
 .chess-room-enter { animation: chess-room-enter 220ms ease-out both; }
-.chat-restored-enter { animation: agent-note-in 180ms ease-out both; }
+.chat-restored-enter { animation: agent-note-in 180ms ease-out; }
 
 /* Fade composer backdrop cleanly against the obsidian canvas */
 :root:not(.dark) .hina-composer-fade {
@@ -215,10 +215,93 @@
 @media (prefers-reduced-motion: reduce) {
   .agent-note,
   .thinking-orbit,
+  .thinking-shimmer,
+  .thinking-word-enter,
+  .thinking-card-active,
+  .thinking-wave-dot,
+  .response-stream-enter,
   .chess-room-enter,
   .chat-restored-enter { animation: none; }
   .hina-chip,
   .hina-composer { transition: none; }
+}
+
+@keyframes thinking-shimmer {
+  0% { background-position: 200% 50%; }
+  100% { background-position: -200% 50%; }
+}
+
+@keyframes thinking-word-enter {
+  0% { opacity: 0; transform: translateY(5px); filter: blur(2px); }
+  100% { opacity: 1; transform: translateY(0); filter: blur(0); }
+}
+
+@keyframes thinking-card-glow {
+  0%, 100% {
+    border-color: rgba(139, 92, 246, 0.22);
+    box-shadow: 0 0 0 0 rgba(139, 92, 246, 0);
+  }
+  50% {
+    border-color: rgba(139, 92, 246, 0.45);
+    box-shadow: 0 0 20px -6px rgba(139, 92, 246, 0.35);
+  }
+}
+
+@keyframes thinking-wave {
+  0%, 80%, 100% { transform: translateY(0) scale(0.85); opacity: 0.4; }
+  40% { transform: translateY(-2.5px) scale(1); opacity: 1; }
+}
+
+@keyframes response-stream-enter {
+  0% { opacity: 0; transform: translateY(6px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+.thinking-shimmer {
+  background: linear-gradient(
+    90deg,
+    rgba(82, 82, 91, 0.92) 0%,
+    rgba(109, 40, 217, 1) 42%,
+    rgba(129, 140, 248, 1) 55%,
+    rgba(82, 82, 91, 0.92) 100%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: thinking-shimmer 2.6s linear infinite;
+}
+
+.dark .thinking-shimmer {
+  background: linear-gradient(
+    90deg,
+    rgba(212, 212, 216, 0.72) 0%,
+    rgba(196, 181, 253, 1) 42%,
+    rgba(255, 255, 255, 0.98) 52%,
+    rgba(167, 139, 250, 0.95) 62%,
+    rgba(212, 212, 216, 0.72) 100%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.thinking-word-enter {
+  display: inline-block;
+  animation: thinking-word-enter 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.thinking-card-active {
+  animation: thinking-card-glow 2.4s ease-in-out infinite;
+}
+
+.thinking-wave-dot {
+  animation: thinking-wave 1.25s ease-in-out infinite;
+}
+
+.response-stream-enter {
+  animation: response-stream-enter 280ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* Virtualize off-screen chat messages natively in the browser */
@@ -266,18 +349,39 @@ body {
 }
 
 /* Dione custom typography */
+@theme inline {
+  --font-sans: var(--hina-font-family);
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
 :root {
-  --hina-font-family: var(--font-geist-sans), system-ui, sans-serif;
+  --hina-font-family: var(--font-geist-sans), system-ui, -apple-system, sans-serif;
   --hina-font-size: 15px;
   --hina-line-height: 1.6;
 }
-body {
+
+html,
+body,
+button,
+input,
+textarea,
+select {
   font-family: var(--hina-font-family);
 }
+
 .hina-msg-contain {
   font-family: var(--hina-font-family);
   font-size: var(--hina-font-size);
   line-height: var(--hina-line-height);
+  text-rendering: optimizeLegibility;
+}
+.hina-msg-contain p,
+.hina-msg-contain li,
+.hina-msg-contain blockquote,
+.hina-msg-contain strong,
+.hina-msg-contain em,
+.hina-msg-contain span:not(.font-mono) {
+  font-family: inherit;
 }
 .hina-msg-contain p,
 .hina-msg-contain li,
@@ -285,3 +389,58 @@ body {
   font-size: inherit;
   line-height: inherit;
 }
+.hina-msg-contain h1,
+.hina-msg-contain h2,
+.hina-msg-contain h3,
+.hina-msg-contain h4 {
+  font-family: var(--hina-font-family);
+  letter-spacing: -0.015em;
+}
+.hina-msg-contain code,
+.hina-msg-contain pre,
+.hina-msg-contain kbd,
+.font-mono {
+  font-family: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.dione-avatar .float { transform-origin: 32px 32px; animation: dione-float var(--float, 4s) ease-in-out infinite; }
+.dione-avatar .halo { transform-origin: 32px 32px; animation: dione-halo var(--halo, 3.6s) ease-in-out infinite; }
+.dione-avatar .flow { stroke-dasharray: 18 82; animation: dione-dash var(--orbit, 3s) linear infinite; }
+.dione-avatar .flow2 { stroke-dasharray: 8 42; animation: dione-dash-rev var(--orbit2, 4.5s) linear infinite; }
+.dione-avatar .star { transform-origin: 32px 29px; animation: dione-star var(--star, 3.8s) ease-in-out infinite; }
+.dione-avatar .dot { animation: dione-blink var(--blink, 2.4s) ease-in-out infinite; }
+.dione-avatar .ripple { transform-origin: 32px 32px; opacity: 0; }
+.dione-avatar[data-state="streaming"] .ripple,
+.dione-avatar[data-state="thinking"] .ripple { animation: dione-ripple 1.8s ease-out infinite; }
+.dione-avatar[data-state="streaming"] .core-glow { animation: dione-pulse 1.3s ease-in-out infinite; }
+@keyframes dione-float { 0%,100% { transform: translateY(0) scale(1); } 50% { transform: translateY(-2.4px) scale(1.02); } }
+@keyframes dione-halo { 0%,100% { opacity: .28; transform: scale(.96); } 50% { opacity: .65; transform: scale(1.1); } }
+@keyframes dione-dash { to { stroke-dashoffset: -100; } }
+@keyframes dione-dash-rev { to { stroke-dashoffset: 100; } }
+@keyframes dione-star { 0%,100% { transform: scale(1) rotate(0deg); } 50% { transform: scale(.74) rotate(90deg); } }
+@keyframes dione-blink { 0%,100% { opacity: .95; } 50% { opacity: .18; } }
+@keyframes dione-ripple { 0% { opacity: .65; transform: scale(.9); } 100% { opacity: 0; transform: scale(1.55); } }
+@keyframes dione-pulse { 0%,100% { filter: brightness(1); } 50% { filter: brightness(1.25); } }
+
+.dione-avatar .ripple-lg { transform-origin: 32px 32px; opacity: 0; }
+.dione-avatar[data-state="streaming"] .ripple-lg,
+.dione-avatar[data-state="thinking"] .ripple-lg,
+.dione-avatar[data-state="speaking"] .ripple-lg {
+  animation: dione-ripple-lg 1.7s cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
+}
+.dione-avatar .outer-arc {
+  transform-origin: 32px 32px;
+  animation: dione-spin var(--arc, 1.5s) linear infinite;
+}
+@keyframes dione-ripple-lg {
+  0%   { opacity: .88; transform: scale(.86); }
+  70%  { opacity: .35; }
+  100% { opacity: 0;   transform: scale(1.95); }
+}
+@keyframes dione-spin { to { transform: rotate(360deg); } }
+
+.dione-avatar .think-ring-a { transform-origin: 32px 32px; animation: dione-spin 2.4s linear infinite; }
+.dione-avatar .think-ring-b { transform-origin: 32px 32px; animation: dione-spin-rev 3.2s linear infinite; }
+.dione-avatar .tool-ring { transform-origin: 32px 32px; animation: dione-spin 1.8s linear infinite; }
+.dione-avatar .tool-ping { transform-origin: 32px 32px; animation: dione-ripple-lg 1.4s ease-out infinite; }
+@keyframes dione-spin-rev { to { transform: rotate(-360deg); } }

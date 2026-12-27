@@ -3,7 +3,8 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import Link from "next/link";
-import { ArrowLeft, Code2, ImagePlus, Loader2, Play, RotateCcw, Sparkles } from "lucide-react";
+import { ArrowLeft, Code2, ImagePlus, Loader2, Play, RotateCcw } from "lucide-react";
+import { DioneAvatar } from "@/components/brand/DioneAvatar";
 import type { ChatStreamEvent, SkillGuiArtifact } from "@/interface/chat";
 import type { SkillSummary } from "@/lib/ai/skills";
 import { SkillArtifacts } from "./SkillArtifacts";
@@ -273,7 +274,20 @@ export function SkillPlayground() {
         </section>
 
         <section className="min-h-[520px] rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/70">
-          <div className="mb-4 flex items-center gap-2 border-b border-zinc-100 pb-3 dark:border-zinc-800"><Sparkles className="h-4 w-4 text-violet-500" /><h2 className="text-sm font-semibold">Live GUI output</h2>{running && <span className="ml-auto text-xs text-violet-500">Streaming</span>}</div>
+          <div className="mb-4 flex items-center gap-2 border-b border-zinc-100 pb-3 dark:border-zinc-800">
+            <DioneAvatar state={running ? "streaming" : "idle"} size={24} />
+            <h2 className="text-sm font-semibold">Live GUI output</h2>
+            {running && (
+              <span className="ml-auto inline-flex items-center gap-1.5 text-xs font-medium">
+                <span className="inline-flex items-center gap-0.5" aria-hidden="true">
+                  <span className="thinking-wave-dot h-1 w-1 rounded-full bg-violet-400" style={{ animationDelay: "0ms" }} />
+                  <span className="thinking-wave-dot h-1 w-1 rounded-full bg-indigo-400" style={{ animationDelay: "150ms" }} />
+                  <span className="thinking-wave-dot h-1 w-1 rounded-full bg-violet-300" style={{ animationDelay: "300ms" }} />
+                </span>
+                <span className="thinking-shimmer">Running…</span>
+              </span>
+            )}
+          </div>
           {!artifacts.length && !progress.length && !result && !error && <div className="flex min-h-[420px] flex-col items-center justify-center text-center"><span className="grid h-12 w-12 place-items-center rounded-2xl bg-violet-100 text-violet-600 dark:bg-violet-500/10 dark:text-violet-300"><Code2 className="h-5 w-5" /></span><p className="mt-3 text-sm font-medium">Nothing has run yet</p><p className="mt-1 max-w-sm text-xs leading-5 text-zinc-500">Choose a function and arguments, then run it. `gui.link`, `gui.html`, images, videos, and progress events show up here directly.</p></div>}
           {progress.length > 0 && <div className="mb-3 space-y-1 rounded-xl bg-zinc-50 px-3 py-2 dark:bg-zinc-950">{progress.map((message, index) => <p key={`${message}-${index}`} className="text-xs text-zinc-500">{message}</p>)}</div>}
           {error && <p role="alert" className="mb-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-sm text-rose-700 dark:border-rose-500/20 dark:bg-rose-500/10 dark:text-rose-300">{error}</p>}

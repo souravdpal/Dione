@@ -216,7 +216,7 @@ export function ChatInput({
               disabled={disabled}
               onChange={(e) => onChange(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder={placeholder ?? `Ask Dione (${modeInfo.label})…`}
+              placeholder={placeholder ?? "Talk to Dione…"}
               aria-label="Message input"
               maxLength={4000}
               className="max-h-44 min-h-9 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-[15px] leading-6 text-zinc-900 outline-none placeholder:text-zinc-400 disabled:cursor-not-allowed dark:text-[#e3e3e3] dark:placeholder:text-zinc-500 chat-scroll"

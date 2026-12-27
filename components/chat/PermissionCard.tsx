@@ -60,7 +60,9 @@ export function PermissionCard({ artifact, active = true }: { artifact: SkillGui
         const body = (await response.json()) as ExecResult & { ok?: boolean };
         setResult(body);
         if (response.ok && body.ok) {
-          setStatus(body.exitCode === 0 ? "Allowed & executed" : `Executed (exit ${body.exitCode ?? 1})`);
+          setStatus("Allowed & executed");
+        } else if (response.ok && typeof body.exitCode === "number") {
+          setStatus(`Command failed (exit ${body.exitCode})`);
         } else {
           setStatus(body.error || "Execution failed");
         }

@@ -6,6 +6,7 @@ import type {
 import { prisma } from "@/lib/db";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isHostPcOwner } from "@/lib/pc-bridge";
 
 const DEFAULT_SETTINGS: ChatSettings = {
   apiKey: "",
@@ -204,9 +205,12 @@ export async function getSettings(userId?: number): Promise<GetSettingsResult> {
 
     const voiceSettings = typeof userId === "number" ? await readVoiceSettings(userId) : {};
     const accountSettings = typeof userId === "number" ? await importLegacyPersona(userId, voiceSettings) : voiceSettings;
-    const settings: ChatSettings = row
+    const storedSettings: ChatSettings = row
       ? sanitizeSettings({ ...row, ...accountSettings })
       : sanitizeSettings({ ...DEFAULT_SETTINGS, ...accountSettings });
+    const settings: ChatSettings = userId !== undefined && !isHostPcOwner(userId)
+      ? { ...storedSettings, hostReadonlyPaths: [] }
+      : storedSettings;
 
     return {
       ok: true,
@@ -234,7 +238,10 @@ export async function saveSetting(
       return { ok: false, error: "Invalid settings data" };
     }
 
-    const clean = sanitizeSettings(settingsData);
+    const sanitized = sanitizeSettings(settingsData);
+    const clean: ChatSettings = userId !== undefined && !isHostPcOwner(userId)
+      ? { ...sanitized, hostReadonlyPaths: [] }
+      : sanitized;
     const {
       decisionApiUrl: _decisionApiUrl,
       decisionApiKey: _decisionApiKey,

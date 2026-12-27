@@ -2,6 +2,7 @@
 
 import html as html_lib
 import json
+import re
 from gui import html, jsx, progress
 
 
@@ -47,6 +48,7 @@ def show_chart(
     is_part_to_whole = (
         all(v >= 0 for v in clean_values)
         and total_val > 0
+        and not any(re.search(r"\b(?:current|target|actual|goal|forecast|baseline)\b", label, re.I) for label in clean_labels)
         and (
             (95.0 <= total_val <= 105.0)
             or ("%" not in str(y_label or "") and "%" not in str(subtitle or "") and max_val > 100.0)
@@ -247,7 +249,6 @@ def show_chart(
     ["Selected", fmt(data.values[activeIdx])],
     ["Average", fmt(avgV)],
     ["Min / Max", fmt(minV) + " / " + fmt(maxV)],
-    ["Total", fmt(total)],
   ].map(([k, v], i) => '<div class="stat"><div class="stat-k">' + k + '</div><div class="stat-v" id="stat-' + i + '">' + v + '</div></div>').join("");
 
   function updateFocusUI() {{
@@ -304,7 +305,7 @@ def show_chart(
     }}
 
     const count = data.labels.length;
-    const width = count > 8 ? Math.max(620, count * 64) : 620;
+    const width = Math.max(700, count * 100);
     const height = 270;
     const left = 56, right = 20, top = 20, bottom = 56;
     const plotW = width - left - right;
@@ -334,7 +335,7 @@ def show_chart(
         const isSel = i === activeIdx;
         body += '<g data-i="' + i + '" style="cursor:pointer"><rect x="' + (left + slot * i) + '" y="' + top + '" width="' + slot + '" height="' + plotH + '" fill="transparent" />';
         body += '<rect x="' + (p.x - bw / 2) + '" y="' + bt + '" width="' + bw + '" height="' + bh + '" rx="6" fill="' + (isSel ? "#8b5cf6" : "#38bdf8") + '" opacity="' + (isSel ? "1" : "0.78") + '" />';
-        body += '<text x="' + p.x + '" y="' + (height - bottom + 18) + '" text-anchor="middle" fill="' + (isSel ? "#ddd6fe" : "#a1a1aa") + '" font-size="10">' + (p.l.length > 10 ? p.l.slice(0, 9) + "…" : p.l).replace(/</g, "&lt;") + '</text></g>';
+        body += '<text x="' + p.x + '" y="' + (height - bottom + 18) + '" text-anchor="middle" fill="' + (isSel ? "#ddd6fe" : "#a1a1aa") + '" font-size="10"><title>' + p.l.replace(/</g, "&lt;") + '</title>' + (p.l.length > 16 ? p.l.slice(0, 15) + "…" : p.l).replace(/</g, "&lt;") + '</text></g>';
       }});
     }} else {{
       const d = pts.map((p, i) => (i === 0 ? "M" : "L") + p.x + "," + p.y).join(" ");
@@ -347,7 +348,7 @@ def show_chart(
         body += '<g data-i="' + i + '" style="cursor:pointer"><rect x="' + (left + slot * i) + '" y="' + top + '" width="' + slot + '" height="' + plotH + '" fill="transparent" />';
         if (isSel) body += '<line x1="' + p.x + '" x2="' + p.x + '" y1="' + top + '" y2="' + (height - bottom) + '" stroke="rgba(139,92,246,0.45)" stroke-dasharray="3 3" />';
         body += '<circle cx="' + p.x + '" cy="' + p.y + '" r="' + (isSel ? 7 : 4.5) + '" fill="' + (isSel ? "#8b5cf6" : "#38bdf8") + '" stroke="#09090b" stroke-width="2" />';
-        body += '<text x="' + p.x + '" y="' + (height - bottom + 18) + '" text-anchor="middle" fill="' + (isSel ? "#ddd6fe" : "#a1a1aa") + '" font-size="10">' + (p.l.length > 10 ? p.l.slice(0, 9) + "…" : p.l).replace(/</g, "&lt;") + '</text></g>';
+        body += '<text x="' + p.x + '" y="' + (height - bottom + 18) + '" text-anchor="middle" fill="' + (isSel ? "#ddd6fe" : "#a1a1aa") + '" font-size="10"><title>' + p.l.replace(/</g, "&lt;") + '</title>' + (p.l.length > 16 ? p.l.slice(0, 15) + "…" : p.l).replace(/</g, "&lt;") + '</text></g>';
       }});
     }}
 
@@ -355,7 +356,7 @@ def show_chart(
       (data.xLabel ? '<text x="' + (left + plotW / 2) + '" y="' + (height - 8) + '" text-anchor="middle" fill="#71717a" font-size="10">' + data.xLabel.replace(/</g, "&lt;") + '</text>' : "") +
       (data.yLabel ? '<text transform="translate(14 ' + (top + plotH / 2) + ') rotate(-90)" text-anchor="middle" fill="#71717a" font-size="10">' + data.yLabel.replace(/</g, "&lt;") + '</text>' : "");
 
-    chartScroll.innerHTML = '<svg viewBox="0 0 ' + width + ' ' + height + '" style="min-width:' + width + 'px"><defs><linearGradient id="areaGrad" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.45"/><stop offset="100%" stop-color="#8b5cf6" stop-opacity="0.02"/></linearGradient></defs>' + grid + body + axisLabels + '</svg>';
+    chartScroll.innerHTML = '<svg viewBox="0 0 ' + width + ' ' + height + '" style="width:100%;min-width:' + width + 'px"><defs><linearGradient id="areaGrad" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.45"/><stop offset="100%" stop-color="#8b5cf6" stop-opacity="0.02"/></linearGradient></defs>' + grid + body + axisLabels + '</svg>';
     chartScroll.querySelectorAll("[data-i]").forEach((el) => {{
       el.addEventListener("mouseenter", (e) => {{ const idx = Number(el.dataset.i); activeIdx = idx; showTip(e, data.labels[idx], data.values[idx]); render(); }});
       el.addEventListener("mousemove", (e) => {{ const idx = Number(el.dataset.i); showTip(e, data.labels[idx], data.values[idx]); }});

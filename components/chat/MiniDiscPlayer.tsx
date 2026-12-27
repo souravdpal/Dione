@@ -222,22 +222,9 @@ export function MiniDiscPlayer({
             : "border-white/20 opacity-85 hover:opacity-100"
         }`}
       >
-        {thumbnailUrl ? (
-          <img
-            src={thumbnailUrl}
-            alt={title}
-            className={`h-full w-full object-cover ${playing ? "animate-spin" : ""}`}
-            style={{ animationDuration: "8s" }}
-          />
-        ) : (
-          <div
-            className={`grid h-full w-full place-items-center bg-gradient-to-br from-violet-600/80 via-zinc-900 to-zinc-950 ${playing ? "animate-spin" : ""}`}
-            style={{ animationDuration: "8s" }}
-          >
-            <Music2 className="h-4 w-4 text-white/90" />
-          </div>
-        )}
-        <span className="pointer-events-none absolute inset-0 m-auto h-3 w-3 rounded-full border border-white/40 bg-zinc-950 shadow-inner" />
+        <span className="grid h-full w-full place-items-center bg-gradient-to-br from-violet-600/80 via-zinc-900 to-zinc-950">
+          {mode === "music" ? <Music2 className="h-4 w-4 text-white/90" /> : <Video className="h-4 w-4 text-white/90" />}
+        </span>
       </button>
     </div>,
     document.body,

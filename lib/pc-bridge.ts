@@ -7,6 +7,14 @@ const execFileAsync = promisify(execFile);
 
 const BLOCKED_RE = /(^|[\/])(\.ssh|\.gnupg|\.aws|\.env(\.|$)|id_rsa|id_ed25519|credentials|shadow|\.npmrc|\.netrc)/i;
 
+/** Host access is disabled unless the operator explicitly names its owner. */
+export function isHostPcOwner(userId: number): boolean {
+  const rawOwner = process.env.HINA_PC_OWNER_USER_ID ?? "";
+  if (!/^\d+$/.test(rawOwner)) return false;
+  const configuredOwner = Number(rawOwner);
+  return Number.isSafeInteger(configuredOwner) && configuredOwner > 0 && configuredOwner === userId;
+}
+
 export type PcEntry = {
   name: string;
   path: string;
@@ -149,8 +157,18 @@ export async function runReadOnlyCmd(rawCmd: string, cwd: string | undefined, ro
   if (isSafeReadOnlyPipeline(cmd) && /&&|\|/.test(cmd)) {
     const safeCwd = cwd ? resolveSafePath(cwd, roots) : roots[0];
     if (!safeCwd) throw new Error("Choose an allowed folder first.");
-    const { stdout, stderr } = await execFileAsync("/bin/bash", ["-lc", cmd], { cwd: safeCwd, timeout: 8000, maxBuffer: 256 * 1024 });
-    return { cwd: safeCwd, stdout: stdout.slice(0, 60000), stderr: stderr.slice(0, 8000) };
+    try {
+      const { stdout, stderr } = await execFileAsync("/bin/bash", ["-lc", `set -o pipefail; ${cmd}`], { cwd: safeCwd, timeout: 8000, maxBuffer: 256 * 1024 });
+      return { cwd: safeCwd, exitCode: 0, stdout: stdout.slice(0, 60000), stderr: stderr.slice(0, 8000) };
+    } catch (err: unknown) {
+      const e = err as { code?: number; stdout?: string; stderr?: string; message?: string };
+      return {
+        cwd: safeCwd,
+        exitCode: typeof e.code === "number" ? e.code : 1,
+        stdout: String(e.stdout || "").slice(0, 60000),
+        stderr: String(e.stderr || e.message || "Command failed.").slice(0, 8000),
+      };
+    }
   }
   if (/[;&|`$<>\n\r]/.test(cmd)) throw new Error("Shell chaining, pipes, and redirects are disabled (read-only mode).");
   const parts = cmd.match(/"[^"]*"|'[^']*'|\S+/g)?.map((t) => t.replace(/^['"]|['"]$/g, "")) ?? [];
@@ -163,13 +181,23 @@ export async function runReadOnlyCmd(rawCmd: string, cwd: string | undefined, ro
   }
   const safeCwd = cwd ? resolveSafePath(cwd, roots) : roots[0];
   if (!safeCwd) throw new Error("Choose an allowed folder first.");
-  const { stdout, stderr } = await execFileAsync(bin, args, {
-    cwd: safeCwd,
-    shell: false,
-    timeout: 8000,
-    maxBuffer: 256 * 1024,
-  });
-  return { cwd: safeCwd, stdout: stdout.slice(0, 60000), stderr: stderr.slice(0, 8000) };
+  try {
+    const { stdout, stderr } = await execFileAsync(bin, args, {
+      cwd: safeCwd,
+      shell: false,
+      timeout: 8000,
+      maxBuffer: 256 * 1024,
+    });
+    return { cwd: safeCwd, exitCode: 0, stdout: stdout.slice(0, 60000), stderr: stderr.slice(0, 8000) };
+  } catch (err: unknown) {
+    const e = err as { code?: number; stdout?: string; stderr?: string; message?: string };
+    return {
+      cwd: safeCwd,
+      exitCode: typeof e.code === "number" ? e.code : 1,
+      stdout: String(e.stdout || "").slice(0, 60000),
+      stderr: String(e.stderr || e.message || "Command failed.").slice(0, 8000),
+    };
+  }
 }
 
 

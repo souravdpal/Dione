@@ -1493,7 +1493,12 @@ export function ChatWorkspace() {
             composer={chatComposer}
             onSuggestion={(suggestion) => submitQuery(suggestion)}
           /> : <div className="chat-restored-enter relative min-h-0 flex-1 overflow-hidden">
-            <div ref={scrollContainerRef} onScroll={handleScroll} className="h-full overflow-y-auto px-3 py-4 sm:px-6 sm:py-4 chat-scroll">
+            <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-7 bg-gradient-to-b from-[#090914]/85 to-transparent dark:from-[#090914]/85 from-[#f6f7fb]/85" aria-hidden="true" />
+            <div
+              ref={scrollContainerRef}
+              onScroll={handleScroll}
+              className="h-full overflow-y-auto overflow-x-hidden px-3 pt-6 pb-4 sm:px-6 sm:pt-7 sm:pb-4 chat-scroll"
+            >
               <div className="mx-auto w-full max-w-3xl space-y-7 pb-6">
                 {visibleMessages.length === 0 ? <EmptyState activeMode={activeSession.mode} onSelectMode={handleModeChange} /> : visibleMessages.map((msg, idx) => {
                   const isLastAssistant = msg.role === "assistant" && idx === visibleMessages.length - 1;
@@ -1507,6 +1512,7 @@ export function ChatWorkspace() {
                     settings={settings}
                     userPrompt={userPrompt}
                     isStreaming={isStreaming}
+                    isLatestAssistant={isLastAssistant}
                     interactiveActive={isLastAssistant && isWaitingForResponse && msg.content !== "Stopped by you."}
                     externalOpenRequest={visionOpenRequest}
                     onVisionFollowup={(prompt) => submitQuery(prompt)}

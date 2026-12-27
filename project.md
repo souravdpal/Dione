@@ -189,6 +189,7 @@ Useful environment values:
 | --- | --- |
 | `AUTH_SECRET`, `JWT_SECRET` | Sign and verify auth JWTs; use a strong secret outside local-only use |
 | `HINA_PORT` | Preferred first port for `Dione.sh dev`; the launcher finds a free port from there |
+| `HINA_PC_OWNER_USER_ID` | Numeric user ID allowed to configure and use the optional host PC bridge; unset disables host PC access for every account |
 | `STOCKFISH_PATH` | Optional Stockfish executable path |
 | `PYTHON_EXECUTABLE` | Optional Python executable override for skill bridge |
 | `HINA_VISION_DB_PATH` | Optional separate path for the vision SQLite store |

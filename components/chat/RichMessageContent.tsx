@@ -428,9 +428,46 @@ function isHtmlSnippet(language: string, code: string) {
 const galleryImageClass = "h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]";
 
 function renderInline(text: string, keyPrefix = "in", imageClassName?: string, imageSubject?: string): React.ReactNode[] {
+  // Handle **bold** / ***bold italic*** spans that wrap inline code (e.g. **`Dione.sh`** or **`a` & `b`**)
+  // before splitting on backticks, so stray `**` markers never leak into the rendered message.
+  const wrappedBoldRegex = /(\*\*\*(?!\s)(?:[^*\n]|`[^`\n]+`)+?(?<!\s)\*\*\*|\*\*(?!\s)(?:[^*\n]|`[^`\n]+`)+?(?<!\s)\*\*)/g;
+  if (wrappedBoldRegex.test(text) && text.includes("`")) {
+    wrappedBoldRegex.lastIndex = 0;
+    const out: React.ReactNode[] = [];
+    let last = 0;
+    let idxKey = 0;
+    for (const m of text.matchAll(wrappedBoldRegex)) {
+      const start = m.index ?? 0;
+      if (start > last) {
+        out.push(...renderInline(text.slice(last, start), `${keyPrefix}-pre-${idxKey++}`, imageClassName, imageSubject));
+      }
+      const raw = m[0];
+      if (raw.startsWith("***") && raw.endsWith("***")) {
+        const inner = raw.slice(3, -3);
+        out.push(
+          <strong key={`${keyPrefix}-wbi-${idxKey++}`} className="font-semibold italic text-zinc-950 dark:text-white">
+            {renderInline(inner, `${keyPrefix}-wbii-${idxKey}`, imageClassName, imageSubject)}
+          </strong>
+        );
+      } else {
+        const inner = raw.slice(2, -2);
+        out.push(
+          <strong key={`${keyPrefix}-wb-${idxKey++}`} className="font-semibold text-zinc-950 dark:text-white">
+            {renderInline(inner, `${keyPrefix}-wbi2-${idxKey}`, imageClassName, imageSubject)}
+          </strong>
+        );
+      }
+      last = start + raw.length;
+    }
+    if (last < text.length) {
+      out.push(...renderInline(text.slice(last), `${keyPrefix}-post-${idxKey++}`, imageClassName, imageSubject));
+    }
+    return out;
+  }
+
   // Split out inline code, explicit math ($...$ or \(...\)), and guessed LaTeX expressions first
   const tokenRegex =
-    /(`[^`\n]+`|\$[^$\n]+?\$|\\\([^)\n]+?\\\)|\\(?:frac|dfrac|sqrt|sum|int|lim|prod)\s*(?:_\{[^}]+\})?(?:\^\{[^}]+\})?(?:\{[^}]*\}){0,2}(?:\([^)]*\))?(?:\s*[=<>+\-*/]\s*[^\s,;]+)*|\\(?:alpha|beta|gamma|delta|theta|pi|sigma|lambda|omega|Delta|Sigma|Omega|infty|approx|neq|leq|geq|pm|times|cdot|to|rightarrow|Rightarrow)\b)/g;
+    /(`[^`\n]+`|\$[^$\n]+?\$|\\\([^\n]+?\\\)|\\(?:frac|dfrac|sqrt|sum|int|lim|prod)\s*(?:_\{[^}]+\})?(?:\^\{[^}]+\})?(?:\{[^}]*\}){0,2}(?:\([^)]*\))?(?:\s*[=<>+\-*/]\s*[^\s,;]+)*|\\(?:alpha|beta|gamma|delta|theta|pi|sigma|lambda|omega|Delta|Sigma|Omega|infty|approx|neq|leq|geq|pm|times|cdot|to|rightarrow|Rightarrow)\b)/g;
 
   const segments: React.ReactNode[] = [];
   let lastIdx = 0;
@@ -780,20 +817,23 @@ function splitMarkdownAndRawVisuals(content: string): ContentChunk[] {
 }
 
 export function RichMessageContent({ content, isStreaming = false, imageSubject }: RichMessageContentProps) {
-  if (!isStreaming && isHtmlSnippet("", content)) {
-    const htmlArtifact = { kind: "html" as const, label: "HTML preview", content, height: 420 };
+  const displayContent = content
+    .replace(/\\r\\n|\\n/g, "\n")
+    .replace(/\\([`*])/g, "$1");
+  if (!isStreaming && isHtmlSnippet("", displayContent)) {
+    const htmlArtifact = { kind: "html" as const, label: "HTML preview", content: displayContent, height: 420 };
     return (
       <div className="space-y-2">
         <HtmlArtifactPreview artifact={htmlArtifact} />
         <details className="rounded-xl border border-zinc-200 dark:border-zinc-800">
           <summary className="cursor-pointer px-3 py-2 text-xs text-zinc-500 dark:text-zinc-400">View HTML source</summary>
-          <div className="px-3 pb-3"><CodeBlock language="html" code={content} /></div>
+          <div className="px-3 pb-3"><CodeBlock language="html" code={displayContent} /></div>
         </details>
       </div>
     );
   }
 
-  const rawChunks = splitMarkdownAndRawVisuals(content);
+  const rawChunks = splitMarkdownAndRawVisuals(displayContent);
   const blockSplitter = /(```[\w-]*\n[\s\S]*?(?:```|$)|\$\$[\s\S]*?(?:\$\$|$)|\\\[[\s\S]*?(?:\\\]|$))/g;
 
   return (
@@ -972,7 +1012,7 @@ export function RichMessageContent({ content, isStreaming = false, imageSubject 
           </React.Fragment>
         );
       })}
-      {!isStreaming && <LinkArtifacts content={content} />}
+      {!isStreaming && <LinkArtifacts content={displayContent} />}
     </div>
   );
 }

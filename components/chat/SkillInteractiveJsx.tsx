@@ -191,7 +191,16 @@ export function SkillInteractiveJsx({ artifact, active = true }: Props) {
           </button>
           <button
             type="button"
-            onClick={() => setDismissed(true)}
+            onClick={() => {
+              if (!submitted && !isClosed && artifact.runId && artifact.requestId) {
+                void fetch("/api/skills/interaction", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ runId: artifact.runId, requestId: artifact.requestId, value: { action: "skip", fields: {} } }),
+                }).catch(() => {});
+              }
+              setDismissed(true);
+            }}
             aria-label="Close card"
             className="hina-chip h-6 w-6 rounded-full text-xs opacity-75 hover:opacity-100"
           >
