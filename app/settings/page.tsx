@@ -3,16 +3,17 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import Link from "next/link";
 import {
   AlertTriangle, ArrowLeft, AudioLines, Check, Eye, EyeOff, FolderLock, GitBranch, Image as ImageIcon,
-  KeyRound, Loader2, PlayCircle, Route, Save, Search, ShieldCheck, Sparkles, Type, X, type LucideIcon,
+  KeyRound, Loader2, Monitor, PlayCircle, Route, Save, Search, ShieldCheck, Sparkles, Type, X, type LucideIcon,
 } from "lucide-react";
 import { HinaLogo } from "@/components/brand/HinaLogo";
+import { AppSettingsPanel } from "@/components/chat/AppSettingsPanel";
 import { FontSettingsPanel } from "@/components/chat/FontSettingsPanel";
 import { GithubSettingsPanel } from "@/components/chat/GithubSettingsPanel";
 import { getSettings, saveSetting } from "@/components/chat/settingsApi";
 import { DEFAULT_CHAT_SETTINGS, normalizeChatSettings, type ChatSettings } from "@/components/chat/types";
 import { applyFontSettings, loadFontSettings } from "@/lib/font-settings";
 
-type SectionId = "ai" | "router" | "rp" | "fonts" | "github" | "player" | "host" | "vision" | "voice" | "sandbox";
+type SectionId = "ai" | "router" | "rp" | "fonts" | "github" | "computer" | "player" | "host" | "vision" | "voice" | "sandbox";
 
 type SectionDef = {
   id: SectionId;
@@ -29,6 +30,7 @@ const SECTIONS: SectionDef[] = [
   { id: "rp", label: "RP & Persona", icon: Sparkles, description: "Roleplay endpoint and Dione's persona.", keywords: ["rp", "roleplay", "persona", "character", "rp model", "rp key", "identity", "voice of dione"] },
   { id: "fonts", label: "Typography", icon: Type, description: "Chat font, size, and spacing.", keywords: ["font", "typography", "size", "line height", "spacing", "google font", "upload font"] },
   { id: "github", label: "GitHub Identity", icon: GitBranch, description: "Agent name, git identity, token, and co-author trailer.", keywords: ["github", "git", "bot", "co-author", "coauthor", "commit", "pull request", "pr", "username", "email", "token"] },
+  { id: "computer", label: "This Computer & Admin", icon: Monitor, description: "Install-wide settings: PC access, Stockfish, and image search keys.", keywords: ["admin", "computer", "host pc", "pc access", "owner", "desktop", "gui", "window", "stockfish", "chess", "bing", "google", "cse", "unsplash", "pexels", "clip", "image search", "keys", "env", "environment", "secret", "sign in"] },
   { id: "player", label: "Local Player & Downloads", icon: PlayCircle, description: "Where streamed and downloaded videos are cached.", keywords: ["player", "video", "downloads", "cache", "storage path", "music", "yt-dlp"] },
   { id: "host", label: "Read-Only Host Paths", icon: FolderLock, description: "Folders on this PC Dione may read but never change.", keywords: ["host", "pc", "folders", "paths", "read-only", "readonly", "downloads", "pictures", "documents", "mount"] },
   { id: "vision", label: "Vision & Search", icon: ImageIcon, description: "Web/image search provider and image creation.", keywords: ["vision", "image", "search", "ddgs", "duckduckgo", "custom search", "max results", "image api", "image model", "gallery", "history", "wikimedia"] },
@@ -446,6 +448,12 @@ export default function SettingsPage() {
             </section>
           )}
 
+          {show("computer") && (
+            <section id="section-computer" className={cardCls}>
+              <AppSettingsPanel onSaved={flashToast} />
+            </section>
+          )}
+
           {show("player") && (
             <section id="section-player" className={cardCls}>
               <SectionHeader section={section("player")} badge={<StatusPill ok={Boolean(settings.playerStoragePath)} okText="Playback enabled" missingText="Playback disabled" />} />
@@ -461,7 +469,7 @@ export default function SettingsPage() {
               <Field
                 label="Folders (one absolute path per line, up to 10)"
                 htmlFor="set-host-paths"
-                hint={<>When a task needs a folder, approve Dione&apos;s read request; it appears in her sandbox as <code className="text-zinc-300">/host/path-1</code>, <code className="text-zinc-300">/host/path-2</code>, and so on. She can read but never modify them. To edit a file she copies it into the chat workspace first. Only the host owner account can use host paths.</>}
+                hint={<>When a task needs a folder, approve Dione&apos;s read request; it appears in her sandbox as <code className="text-zinc-300">/host/path-1</code>, <code className="text-zinc-300">/host/path-2</code>, and so on. She can read but never modify them. To edit a file she copies it into the chat workspace first. Only the admin account can use host paths, after turning on “Let my account use this computer” under This Computer &amp; Admin.</>}
               >
                 <textarea id="set-host-paths" rows={4} spellCheck={false} className={`${inputCls} font-mono`} value={pathsText} onChange={(e) => setPathsText(e.target.value)} placeholder={"/home/you/Documents/project\n/home/you/Downloads"} />
               </Field>

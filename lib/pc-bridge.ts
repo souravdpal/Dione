@@ -2,17 +2,24 @@ import fs from "fs";
 import path from "path";
 import { execFile } from "child_process";
 import { promisify } from "util";
+import { appConfigPath, readAppConfig } from "@/lib/app-config";
 
 const execFileAsync = promisify(execFile);
 
 const BLOCKED_RE = /(^|[\/])(\.ssh|\.gnupg|\.aws|\.env(\.|$)|id_rsa|id_ed25519|credentials|shadow|\.npmrc|\.netrc)/i;
 
-/** Host access is disabled unless the operator explicitly names its owner. */
+/** Host access stays off until the admin turns it on for their own account in Settings. */
 export function isHostPcOwner(userId: number): boolean {
-  const rawOwner = process.env.HINA_PC_OWNER_USER_ID ?? "";
-  if (!/^\d+$/.test(rawOwner)) return false;
-  const configuredOwner = Number(rawOwner);
-  return Number.isSafeInteger(configuredOwner) && configuredOwner > 0 && configuredOwner === userId;
+  const config = readAppConfig();
+  return config.hostPcAccess && config.adminUserId !== null && config.adminUserId === userId;
+}
+
+function isAppSecretFile(real: string): boolean {
+  try {
+    return real === fs.realpathSync(appConfigPath());
+  } catch {
+    return false;
+  }
 }
 
 export type PcEntry = {
@@ -39,7 +46,7 @@ export function resolveSafePath(target: string, roots: string[]): string | null 
   if (!target || !path.isAbsolute(target) || BLOCKED_RE.test(target)) return null;
   try {
     const real = fs.realpathSync(target);
-    if (BLOCKED_RE.test(real)) return null;
+    if (BLOCKED_RE.test(real) || isAppSecretFile(real)) return null;
     const allowed = roots.some((root) => real === root || real.startsWith(root + path.sep));
     return allowed ? real : null;
   } catch {

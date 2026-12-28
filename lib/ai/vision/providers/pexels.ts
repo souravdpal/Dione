@@ -1,3 +1,4 @@
+import { readAppConfig } from "@/lib/app-config";
 import { fetchWithRetry } from "./retry";
 import { cleanMetadataText, safeImageUrl } from "./normalize";
 import { stableImageResultId } from "../query_understanding";
@@ -9,11 +10,11 @@ export const pexelsImageProvider: ImageSearchProvider = {
   name: "Pexels API",
   requiresCredentials: true,
   isConfigured() {
-    return Boolean(process.env.PEXELS_API_KEY?.trim());
+    return Boolean(readAppConfig().pexelsKey);
   },
   async search({ query, spec, limit, page = 1 }) {
-    const apiKey = process.env.PEXELS_API_KEY?.trim();
-    if (!apiKey) throw new Error("PEXELS_API_KEY is not configured.");
+    const apiKey = readAppConfig().pexelsKey;
+    if (!apiKey) throw new Error("Add a Pexels key in Settings → This Computer & Admin.");
 
     const perPage = Math.max(1, Math.min(40, limit));
     const params = new URLSearchParams({

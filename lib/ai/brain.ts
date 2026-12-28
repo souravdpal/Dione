@@ -664,7 +664,7 @@ async function guardSkillCall(ctx: SkillGuardContext, skillId: string, functionN
   const branch = String(args.branch ?? "");
   // Creating a dione/* branch changes nothing a person relies on, so it needs no card.
   if (functionName === "github_create_branch") return undefined;
-  const ownsIdentity = canManageHostGithub(ctx.userId);
+  const ownsIdentity = await canManageHostGithub(ctx.userId);
   if (!ownsIdentity) args.co_author = false;
   const coAuthor = ownsIdentity ? readGithubIdentity().coAuthor : "";
   let details: ChatGitWriteDetails;

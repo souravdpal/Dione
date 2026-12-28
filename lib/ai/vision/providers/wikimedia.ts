@@ -1,3 +1,4 @@
+import { readAppConfig } from "@/lib/app-config";
 import { fetchWithRetry } from "./retry";
 import { cleanMetadataText, safeImageUrl } from "./normalize";
 import { stableImageResultId } from "../query_understanding";
@@ -11,7 +12,7 @@ export const wikimediaImageProvider: ImageSearchProvider = {
   name: "Wikimedia Commons",
   requiresCredentials: false,
   isConfigured() {
-    return process.env.HINA_DISABLE_WIKIMEDIA !== "1";
+    return !readAppConfig().disabledProviders.includes("wikimedia");
   },
   async search({ query, limit, page = 1 }) {
     const count = Math.max(1, Math.min(30, limit));
@@ -29,7 +30,7 @@ export const wikimediaImageProvider: ImageSearchProvider = {
       iiurlwidth: "1200",
     });
 
-    const userAgent = process.env.WIKIMEDIA_USER_AGENT?.trim() || "HinaVision/1.0 (https://github.com/hina-assistant; contact@localhost)";
+    const userAgent = "HinaVision/1.0 (https://github.com/hina-assistant; contact@localhost)";
     const response = await fetchWithRetry(`https://commons.wikimedia.org/w/api.php?${params.toString()}`, {
       headers: {
         Accept: "application/json",

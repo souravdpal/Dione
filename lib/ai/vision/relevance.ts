@@ -1,3 +1,4 @@
+import { readAppConfig } from "@/lib/app-config";
 import { imageQueryTokens } from "./query_understanding";
 import type { ImageQuerySpec, VisionImageResult } from "./types";
 
@@ -27,7 +28,7 @@ export function buildSemanticIntentPrompt(spec: ImageQuerySpec): string {
 
 /**
  * Optional CLIP / Vision-Language embedding scorer.
- * Calls a configured CLIP scoring endpoint (`HINA_CLIP_ENDPOINT`) when available.
+ * Calls the CLIP scoring endpoint set in Settings when available.
  * Returns a map of resultId -> cosine similarity normalized to [0, 1].
  */
 export async function scoreCandidatesWithClip(
@@ -35,7 +36,8 @@ export async function scoreCandidatesWithClip(
   candidates: VisionImageResult[],
   options: { endpoint?: string; fetchFn?: typeof fetch; timeoutMs?: number } = {},
 ): Promise<{ scores: Map<string, number>; enabled: boolean }> {
-  const endpoint = (options.endpoint ?? process.env.HINA_CLIP_ENDPOINT ?? "").trim();
+  const config = readAppConfig();
+  const endpoint = (options.endpoint ?? config.clipEndpoint).trim();
   if (!endpoint || !candidates.length) {
     return { scores: new Map(), enabled: false };
   }
@@ -49,9 +51,7 @@ export async function scoreCandidatesWithClip(
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        ...(process.env.HINA_CLIP_API_KEY?.trim()
-          ? { Authorization: `Bearer ${process.env.HINA_CLIP_API_KEY.trim()}` }
-          : {}),
+        ...(config.clipKey ? { Authorization: `Bearer ${config.clipKey}` } : {}),
       },
       body: JSON.stringify({
         query: intentPrompt,

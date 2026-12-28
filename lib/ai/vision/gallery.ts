@@ -204,7 +204,7 @@ export async function searchVisionGallery(input: {
 
   // Validate image URLs, MIME types, dimensions, and sharpness on a small shortlist.
   let sharpnessProbeCount = 0;
-  const validateBytes = input.options?.validateBytes ?? process.env.HINA_VISION_VALIDATE_BYTES !== "0";
+  const validateBytes = input.options?.validateBytes ?? true;
   const validation = await validateCandidateBatch(shortlist.results, spec, {
     validateBytes,
     maxProbe: Math.min(8, Math.max(4, spec.resultCount * 2)),

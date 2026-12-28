@@ -1,3 +1,4 @@
+import { readAppConfig } from "@/lib/app-config";
 import { fetchWithRetry } from "./retry";
 import { cleanMetadataText, safeImageUrl } from "./normalize";
 import { stableImageResultId } from "../query_understanding";
@@ -10,11 +11,11 @@ export const unsplashImageProvider: ImageSearchProvider = {
   requiresCredentials: true,
   noCache: true,
   isConfigured() {
-    return Boolean(process.env.UNSPLASH_ACCESS_KEY?.trim());
+    return Boolean(readAppConfig().unsplashKey);
   },
   async search({ query, spec, limit, page = 1 }) {
-    const accessKey = process.env.UNSPLASH_ACCESS_KEY?.trim();
-    if (!accessKey) throw new Error("UNSPLASH_ACCESS_KEY is not configured.");
+    const accessKey = readAppConfig().unsplashKey;
+    if (!accessKey) throw new Error("Add an Unsplash key in Settings → This Computer & Admin.");
 
     const perPage = Math.max(1, Math.min(30, limit));
     const params = new URLSearchParams({

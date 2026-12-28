@@ -57,7 +57,7 @@ export async function POST(request: Request) {
   const violation = gitSafetyViolation(command, "user");
   if (violation) return NextResponse.json({ error: violation, blocked: true }, { status: 403 });
   const gui = input.gui === true;
-  if (gui && !isHostPcOwner(user.id)) return NextResponse.json({ error: "Desktop windows open only for the owner of this computer (HINA_PC_OWNER_USER_ID). Run it without a window, or ask the owner to enable it.", blocked: true }, { status: 403 });
+  if (gui && !isHostPcOwner(user.id)) return NextResponse.json({ error: "Desktop windows open only for the admin account, after they turn on \"Use this computer\" in Settings → This Computer & Admin. Run it without a window instead.", blocked: true }, { status: 403 });
   const background = gui || input.background === true;
   const settings = await getSettings(user.id);
   const policy = settings.ok ? settings.sandboxNetworkPolicy ?? "allow" : "off";

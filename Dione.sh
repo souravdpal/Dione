@@ -7,7 +7,6 @@ RUN_DIR="$ROOT_DIR/.dione-run"
 SERVICE_NAME="Dione.service"
 SCHEMA="$ROOT_DIR/prisma/schema.prisma"
 DB_FILE="$ROOT_DIR/data/app.db"
-DEFAULT_DATABASE_URL="file:../data/app.db"
 PRISMA="$ROOT_DIR/node_modules/.bin/prisma"
 MIN_NODE_MAJOR=22
 MIN_NPM_MAJOR=10
@@ -45,8 +44,8 @@ Usage:
 With no command, Dione.sh runs `dev`. Before dev, prod, serve and build it
 prepares everything automatically and skips steps that are already done:
   1. checks Node.js (22+), npm (10+) and Python 3
-  2. creates data/ and .env (from .env.example), filling in DATABASE_URL and a
-     random AUTH_SECRET only when they are missing or empty
+  2. creates data/ (Dione keeps its own settings and secrets in data/config.json;
+     everything else is configured in the app's Settings page)
   3. installs npm packages when node_modules is missing or package.json,
      package-lock.json or the Node.js version changed
   4. creates .venv and installs requirements.txt for Python skills
@@ -155,74 +154,13 @@ check_prerequisites() {
 }
 
 prepare_project_files() {
-  step "Preparing data/ and .env"
+  step "Preparing data/"
   [[ -f "$SCHEMA" ]] || die "prisma/schema.prisma is missing. Is this a complete Dione checkout?"
   mkdir -p "$ROOT_DIR/data" "$RUN_DIR"
-  local env_file="$ROOT_DIR/.env" changes line
-  if [[ ! -f "$env_file" ]]; then
-    if [[ -f "$ROOT_DIR/.env.example" ]]; then
-      cp "$ROOT_DIR/.env.example" "$env_file"
-      info "Created .env from .env.example."
-    else
-      printf '# Local Dione settings. Never commit this file.\n' > "$env_file"
-      info "Created .env."
-    fi
-    chmod 600 "$env_file"
+  if [[ -f "$ROOT_DIR/.env" && -f "$ROOT_DIR/data/config.json" ]]; then
+    info ".env is no longer used; settings live in the app (Settings → This Computer & Admin). You can delete .env."
   fi
-  changes="$(python3 - "$env_file" "$DEFAULT_DATABASE_URL" <<'PY'
-import pathlib, re, secrets, sys
-
-path = pathlib.Path(sys.argv[1])
-default_db = sys.argv[2]
-text = path.read_text(encoding="utf-8")
-
-def line(name):
-    return re.compile(rf'^(?:export\s+)?{name}=([^\r\n]*)$', re.M)
-
-def value(name):
-    match = line(name).search(text)
-    return match.group(1).strip().strip('"').strip("'") if match else ""
-
-def put(name, val):
-    global text
-    if line(name).search(text):
-        text = line(name).sub(lambda _: f"{name}={val}", text)
-    else:
-        text = text.rstrip() + ("\n" if text.strip() else "") + f"{name}={val}\n"
-    print(f"set:{name}")
-
-if not value("DATABASE_URL"):
-    put("DATABASE_URL", f'"{default_db}"')
-elif value("DATABASE_URL") != default_db:
-    print(f"custom-db:{value('DATABASE_URL')}")
-
-# lib/auth/jwt.ts signs with JWT_SECRET when set, otherwise AUTH_SECRET.
-placeholder = "hina-local-dev-jwt-secret-change-in-env"
-def weak(secret):
-    return len(secret) < 32 or secret == placeholder
-
-jwt_secret, auth_secret = value("JWT_SECRET"), value("AUTH_SECRET")
-if jwt_secret:
-    if weak(jwt_secret):
-        print("weak-secret:JWT_SECRET")
-elif auth_secret and auth_secret != placeholder:
-    if weak(auth_secret):
-        print("weak-secret:AUTH_SECRET")
-else:
-    put("AUTH_SECRET", secrets.token_hex(32))
-
-path.write_text(text, encoding="utf-8")
-PY
-)" || die "Could not update .env."
-  while IFS= read -r line; do
-    case "$line" in
-      set:DATABASE_URL) info "Added DATABASE_URL=\"$DEFAULT_DATABASE_URL\" to .env." ;;
-      set:AUTH_SECRET) info "Created a local AUTH_SECRET in .env." ;;
-      weak-secret:*) warn "${line#weak-secret:} in .env signs sign-ins but is shorter than 32 characters or the built-in placeholder. Dione.sh leaves it unchanged; replace it with a long random value (for example: openssl rand -hex 32)." ;;
-      custom-db:*) warn "DATABASE_URL in .env is '${line#custom-db:}', but prisma/schema.prisma and Dione's chat and vision stores always use data/app.db." ;;
-    esac
-  done <<<"$changes"
-  ok ".env and data/ are ready."
+  ok "data/ is ready. Dione creates data/config.json and its sign-in secret on first start."
 }
 
 deps_fingerprint() {
@@ -563,7 +501,6 @@ Type=simple
 WorkingDirectory=$ROOT_DIR
 Environment=PATH=$path_value
 Environment=HOME=$home_dir
-EnvironmentFile=-$ROOT_DIR/.env
 $user_line
 ExecStart=$SCRIPT serve --host 127.0.0.1 --port $service_port$tunnel_arg
 Restart=on-failure

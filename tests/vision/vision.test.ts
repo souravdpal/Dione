@@ -19,6 +19,7 @@ import {
 import { allRegisteredProviders, availableImageProviders, searchAcrossProviders } from "../../lib/ai/vision/providers/index";
 import { normalizeProviderResults } from "../../lib/ai/vision/providers/normalize";
 import { fetchWithRetry } from "../../lib/ai/vision/providers/retry";
+import { setAppConfigFileForTests } from "../../lib/app-config";
 import type { ImageSearchProvider } from "../../lib/ai/vision/providers/types";
 import { computeLaplacianVarianceFromGray, normalizeSharpnessHeuristic } from "../../lib/ai/vision/quality";
 import { expandImageQueries } from "../../lib/ai/vision/query_expansion";
@@ -39,6 +40,9 @@ import type { ImageQuerySpec, VisionImageResult } from "../../lib/ai/vision/type
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "hina-vision-test-"));
 const testDbPath = path.join(tempDir, "vision-test.db");
+const testConfigPath = path.join(tempDir, "config.json");
+fs.writeFileSync(testConfigPath, "{}");
+setAppConfigFileForTests(testConfigPath);
 
 function makePngHeader(width: number, height: number, totalBytes = 2048): Uint8Array {
   const buf = new Uint8Array(Math.max(32, totalBytes));
@@ -177,37 +181,17 @@ describe("Dione Vision pipeline", () => {
   });
 
   it("3. Missing API credentials skips credentialed providers cleanly without inventing results", () => {
-    const prevBing = process.env.BING_IMAGE_SEARCH_API_KEY;
-    const prevGoogleKey = process.env.GOOGLE_CSE_API_KEY;
-    const prevGoogleCx = process.env.GOOGLE_CSE_CX;
-    const prevUnsplash = process.env.UNSPLASH_ACCESS_KEY;
-    const prevPexels = process.env.PEXELS_API_KEY;
+    const providers = availableImageProviders({});
+    const ids = providers.map((p) => p.id);
+    assert.ok(!ids.includes("bing"));
+    assert.ok(!ids.includes("google"));
+    assert.ok(!ids.includes("unsplash"));
+    assert.ok(!ids.includes("pexels"));
 
-    delete process.env.BING_IMAGE_SEARCH_API_KEY;
-    delete process.env.GOOGLE_CSE_API_KEY;
-    delete process.env.GOOGLE_CSE_CX;
-    delete process.env.UNSPLASH_ACCESS_KEY;
-    delete process.env.PEXELS_API_KEY;
-
-    try {
-      const providers = availableImageProviders({});
-      const ids = providers.map((p) => p.id);
-      assert.ok(!ids.includes("bing"));
-      assert.ok(!ids.includes("google"));
-      assert.ok(!ids.includes("unsplash"));
-      assert.ok(!ids.includes("pexels"));
-
-      const registry = allRegisteredProviders();
-      assert.equal(registry.find((p) => p.id === "bing")?.configured, false);
-      assert.equal(registry.find((p) => p.id === "unsplash")?.configured, false);
-      assert.equal(registry.find((p) => p.id === "pexels")?.configured, false);
-    } finally {
-      if (prevBing) process.env.BING_IMAGE_SEARCH_API_KEY = prevBing;
-      if (prevGoogleKey) process.env.GOOGLE_CSE_API_KEY = prevGoogleKey;
-      if (prevGoogleCx) process.env.GOOGLE_CSE_CX = prevGoogleCx;
-      if (prevUnsplash) process.env.UNSPLASH_ACCESS_KEY = prevUnsplash;
-      if (prevPexels) process.env.PEXELS_API_KEY = prevPexels;
-    }
+    const registry = allRegisteredProviders();
+    assert.equal(registry.find((p) => p.id === "bing")?.configured, false);
+    assert.equal(registry.find((p) => p.id === "unsplash")?.configured, false);
+    assert.equal(registry.find((p) => p.id === "pexels")?.configured, false);
   });
 
   it("4. Provider failures & retries degrade gracefully across multi-provider search", async () => {

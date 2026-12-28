@@ -45,7 +45,7 @@ Available helpers:
 - `chess_board(game_id, fen, mood, skill_level)`: place an interactive chess board in the current Dione chat.
 - `chess_move(uci_move, fen, skill_level, game_id)`: apply Stockfish's UCI move to the matching in-chat board.
 
-The chess skill is globally discoverable and expects the local Stockfish executable on the server's `PATH`, or at `/usr/local/bin/stockfish`, `/usr/bin/stockfish`, or `/usr/games/stockfish`. It uses `python-chess` for backend legality and game-state handling; install `requirements.txt` into the Python environment used by the skill bridge. On Arch, confirm the `yay` Stockfish installation with `command -v stockfish`. If Dione's server cannot see that path, start it with `STOCKFISH_PATH="$(command -v stockfish)" npm run dev`. The Node skill bridge forwards this environment variable to Python.
+The chess skill is globally discoverable and expects the local Stockfish executable on the server's `PATH`, or at `/usr/local/bin/stockfish`, `/usr/bin/stockfish`, or `/usr/games/stockfish`. It uses `python-chess` for backend legality and game-state handling; install `requirements.txt` into the Python environment used by the skill bridge. On Arch, confirm the `yay` Stockfish installation with `command -v stockfish`. If Dione's server cannot see that path, the admin enters the executable under Settings → This Computer & Admin → Stockfish path; the Node skill bridge passes it to Python as `STOCKFISH_PATH`.
 
 `skills/question` contains `ask_user(question, choices=None, allow_free_text=True)`. Dione can use it when a meaningful missing detail blocks the next step. It puts one question in an interactive card, waits for the user's answer, returns that answer to the model, and lets Dione continue the same turn.
 

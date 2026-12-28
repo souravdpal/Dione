@@ -1,3 +1,4 @@
+import { readAppConfig } from "@/lib/app-config";
 import { runSkillFunction } from "@/lib/ai/skills";
 import { normalizeProviderResults } from "./normalize";
 import type { ImageSearchProvider } from "./types";
@@ -7,7 +8,7 @@ export const ddgsImageProvider: ImageSearchProvider = {
   name: "DuckDuckGo / Bing Web Images",
   requiresCredentials: false,
   isConfigured() {
-    return process.env.HINA_DISABLE_DDGS !== "1";
+    return !readAppConfig().disabledProviders.includes("ddgs");
   },
   async search({ query, spec, limit, page = 1 }) {
     const requested = Math.min(90, Math.max(limit, limit * Math.min(3, page)));

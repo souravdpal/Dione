@@ -1,3 +1,4 @@
+import { readAppConfig } from "@/lib/app-config";
 import { cleanMetadataText, safeImageUrl } from "./normalize";
 import { stableImageResultId } from "../query_understanding";
 import type { ImageSearchProvider } from "./types";
@@ -8,7 +9,7 @@ export const alphacodersImageProvider: ImageSearchProvider = {
   name: "AlphaCoders Wallpapers",
   requiresCredentials: false,
   isConfigured() {
-    return process.env.HINA_DISABLE_ALPHACODERS !== "1";
+    return !readAppConfig().disabledProviders.includes("alphacoders");
   },
   async search({ query, limit }) {
     const params = new URLSearchParams({

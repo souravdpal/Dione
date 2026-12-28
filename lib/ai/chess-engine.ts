@@ -1,6 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
+import { existsSync } from "node:fs";
 import path from "node:path";
+import { stockfishEnv } from "@/lib/app-config";
 
 type EngineMove = {
   move: string;
@@ -22,6 +24,7 @@ type PersistentWorker = {
   nextId: number;
   pending: Map<number, PendingRequest>;
   stderr: string;
+  stockfishPath: string;
 };
 
 type ChessEngineGlobal = typeof globalThis & {
@@ -40,24 +43,29 @@ function rejectPending(worker: PersistentWorker, error: Error) {
 }
 
 function getWorker(): PersistentWorker {
-  if (engineGlobal.hinaStockfishWorker && engineGlobal.hinaStockfishWorker.child.exitCode === null && !engineGlobal.hinaStockfishWorker.child.killed) {
-    return engineGlobal.hinaStockfishWorker;
+  const engine = stockfishEnv();
+  const stockfishPath = engine.STOCKFISH_PATH ?? "";
+  const current = engineGlobal.hinaStockfishWorker;
+  if (current && current.child.exitCode === null && !current.child.killed) {
+    if (current.stockfishPath === stockfishPath) return current;
+    current.child.kill();
   }
 
   const workerPath = path.join(process.cwd(), "skills", "chess", "engine_worker.py");
-  const child = spawn(process.env.PYTHON_EXECUTABLE || "python3", [workerPath], {
+  const projectPython = path.join(process.cwd(), ".venv", "bin", "python");
+  const child = spawn(existsSync(projectPython) ? projectPython : "python3", [workerPath], {
     cwd: process.cwd(),
     env: {
       NODE_ENV: process.env.NODE_ENV,
       PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
       PYTHONIOENCODING: "utf-8",
       PYTHONUNBUFFERED: "1",
-      ...(process.env.STOCKFISH_PATH ? { STOCKFISH_PATH: process.env.STOCKFISH_PATH } : {}),
+      ...engine,
     },
     stdio: "pipe",
     shell: false,
   });
-  const worker: PersistentWorker = { child, nextId: 1, pending: new Map(), stderr: "" };
+  const worker: PersistentWorker = { child, nextId: 1, pending: new Map(), stderr: "", stockfishPath };
   engineGlobal.hinaStockfishWorker = worker;
 
   const lines = createInterface({ input: child.stdout });

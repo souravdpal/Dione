@@ -33,7 +33,7 @@ def _engine_path() -> str:
         found = shutil.which(candidate) if "/" not in candidate else candidate
         if found and os.path.isfile(found) and os.access(found, os.X_OK):
             return found
-    raise FileNotFoundError("Stockfish was not found. On Arch, check `command -v stockfish`; if it is installed but not visible to Dione, set STOCKFISH_PATH to that executable before starting the app.")
+    raise FileNotFoundError("Stockfish was not found. On Arch, check `command -v stockfish`; if it is installed but not visible to Dione, enter that executable under Settings → This Computer & Admin → Stockfish path.")
 
 
 def _read_until(process: subprocess.Popen, expected: str, timeout: float = 3.0) -> list[str]:

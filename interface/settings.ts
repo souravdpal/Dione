@@ -51,3 +51,36 @@ export interface GetSettingsResult extends Partial<ChatSettings> {
   settings?: Partial<ChatSettings>;
   error?: string;
 }
+
+/** Keyless image providers the admin can switch off. */
+export const BUILTIN_IMAGE_PROVIDERS = ["ddgs", "bing-direct", "wikimedia", "openverse", "alphacoders"] as const;
+export type BuiltinImageProvider = (typeof BUILTIN_IMAGE_PROVIDERS)[number];
+
+export const APP_SECRET_KEYS = ["bingKey", "googleKey", "unsplashKey", "pexelsKey", "clipKey"] as const;
+export type AppSecretKey = (typeof APP_SECRET_KEYS)[number];
+
+/** Instance-wide settings as the admin sees them. Secret values never leave the server. */
+export interface AppSettingsView {
+  ok: boolean;
+  error?: string;
+  isAdmin: boolean;
+  adminEmail?: string;
+  hostPcAccess: boolean;
+  stockfishPath: string;
+  stockfishDetected: string;
+  bingEndpoint: string;
+  googleCx: string;
+  clipEndpoint: string;
+  disabledProviders: BuiltinImageProvider[];
+  secrets: Record<AppSecretKey, boolean>;
+}
+
+/** Secret fields: a string replaces the value, null removes it, omitted keeps it. */
+export type AppSettingsUpdate = Partial<{
+  hostPcAccess: boolean;
+  stockfishPath: string;
+  bingEndpoint: string;
+  googleCx: string;
+  clipEndpoint: string;
+  disabledProviders: BuiltinImageProvider[];
+}> & Partial<Record<AppSecretKey, string | null>>;

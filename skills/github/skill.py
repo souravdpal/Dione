@@ -23,18 +23,6 @@ BLOCKED_PATH_RE = re.compile(
 )
 
 
-def _load_env_file():
-    env_path = Path(__file__).resolve().parents[2] / ".env"
-    if not env_path.exists():
-        return
-    for line in env_path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
-
-
 def _read_cache() -> dict:
     try:
         if CACHE_PATH.exists():
@@ -72,17 +60,12 @@ def _read_coauthor() -> str:
 
 
 def _get_app_creds():
-    _load_env_file()
-    app_id = os.environ.get("GITHUB_APP_ID", "").strip()
-    key_path = os.environ.get("GITHUB_APP_PRIVATE_KEY_PATH", "").strip()
-    key_inline = os.environ.get("GITHUB_APP_PRIVATE_KEY", "").strip()
-    if not app_id:
+    identity = _read_identity()
+    app_id = str(identity.get("appId") or "").strip()
+    key = str(identity.get("appPrivateKey") or "").strip()
+    if not app_id or not key:
         return None, None
-    if key_inline:
-        return app_id, key_inline.replace("\\n", "\n").encode("utf-8")
-    if key_path and Path(key_path).exists():
-        return app_id, Path(key_path).read_bytes()
-    return None, None
+    return app_id, key.replace("\\n", "\n").encode("utf-8")
 
 
 def _mint_jwt(app_id: str, pem_bytes: bytes) -> str:
@@ -134,7 +117,7 @@ def _identity_token() -> str:
 
 
 def _installation_token(owner: str, repo: str) -> str:
-    """Prefer the saved agent account (a real user, so commits are not labelled [bot]), then the App, then an env PAT."""
+    """Prefer the saved agent account (a real user, so commits are not labelled [bot]), then the App."""
     saved = _identity_token()
     if saved:
         return saved
@@ -157,19 +140,12 @@ def _installation_token(owner: str, repo: str) -> str:
         cache[tok_key] = {"token": tok, "exp": now + 1500}
         _write_cache(cache)
         return tok
-    pat = os.environ.get("GITHUB_BOT_TOKEN", "").strip()
-    if pat:
-        return pat
-    raise RuntimeError("GitHub is not configured yet. Save a token under Settings → GitHub Identity.")
+    raise RuntimeError("GitHub is not configured yet. Save a token or GitHub App credentials under Settings → GitHub Identity.")
 
 
 def _user_token() -> str:
     """A token that acts as a GitHub user (needed for /user and forks); App installation tokens cannot."""
-    saved = _identity_token()
-    if saved:
-        return saved
-    _load_env_file()
-    return os.environ.get("GITHUB_BOT_TOKEN", "").strip()
+    return _identity_token()
 
 
 def _login(tok: str) -> str:
@@ -418,9 +394,8 @@ def github_commit_file(repo: str, branch: str = "", path: str = "", content: str
         msg = f"{msg}\n\nCo-authored-by: {co}"
 
     identity = _read_identity()
-    author_name = (os.environ.get("GITHUB_AUTHOR_NAME", "").strip() or str(identity.get("username") or "").strip()
-                   or str(identity.get("botName") or "").strip() or "Dione")
-    author_email = os.environ.get("GITHUB_AUTHOR_EMAIL", "").strip() or str(identity.get("email") or "").strip()
+    author_name = str(identity.get("username") or "").strip() or str(identity.get("botName") or "").strip() or "Dione"
+    author_email = str(identity.get("email") or "").strip()
     body = {
         "message": msg,
         "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),

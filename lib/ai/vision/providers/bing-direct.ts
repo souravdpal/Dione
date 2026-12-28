@@ -1,3 +1,4 @@
+import { readAppConfig } from "@/lib/app-config";
 import { cleanMetadataText, safeImageUrl } from "./normalize";
 import { stableImageResultId } from "../query_understanding";
 import type { ImageSearchProvider } from "./types";
@@ -33,7 +34,7 @@ export const bingDirectImageProvider: ImageSearchProvider = {
   name: "Bing Direct Web Images",
   requiresCredentials: false,
   isConfigured() {
-    return process.env.HINA_DISABLE_BING_DIRECT !== "1";
+    return !readAppConfig().disabledProviders.includes("bing-direct");
   },
   async search({ query, limit, page = 1 }) {
     const count = Math.max(1, Math.min(35, limit + 10));

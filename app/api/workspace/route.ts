@@ -271,7 +271,7 @@ async function commitToGithub(userId: number, sessionId: string, root: string, i
     files.push({ path: relative, content: buffer.toString("utf8") });
   }
 
-  const coAuthor = input.includeCoAuthor === true && canManageHostGithub(userId);
+  const coAuthor = input.includeCoAuthor === true && (await canManageHostGithub(userId));
   let branch = dioneBranchName(input.branch, "workspace");
   const commits: Array<{ path: string; commitSha?: string; url?: string }> = [];
   for (const file of files) {

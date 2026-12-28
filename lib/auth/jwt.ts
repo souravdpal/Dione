@@ -1,4 +1,5 @@
 import type { JwtPayload } from "@/interface";
+import { readAppConfig } from "@/lib/app-config";
 
 export const AUTH_COOKIE_NAME = "hina_auth";
 export const DEVICE_COOKIE_NAME = "hina_uid";
@@ -8,11 +9,7 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 function getJwtSecret(): string {
-  return (
-    process.env.JWT_SECRET ||
-    process.env.AUTH_SECRET ||
-    "hina-local-dev-jwt-secret-change-in-env"
-  );
+  return readAppConfig().authSecret;
 }
 
 function toBase64Url(bytes: Uint8Array): string {

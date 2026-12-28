@@ -1,3 +1,4 @@
+import { readAppConfig } from "@/lib/app-config";
 import { cleanMetadataText, safeImageUrl } from "./normalize";
 import { stableImageResultId } from "../query_understanding";
 import type { ImageSearchProvider } from "./types";
@@ -8,7 +9,7 @@ export const openverseImageProvider: ImageSearchProvider = {
   name: "Openverse",
   requiresCredentials: false,
   isConfigured() {
-    return process.env.HINA_DISABLE_OPENVERSE !== "1";
+    return !readAppConfig().disabledProviders.includes("openverse");
   },
   async search({ query, limit, page = 1 }) {
     const pageSize = Math.max(1, Math.min(20, limit));

@@ -1,3 +1,4 @@
+import { readAppConfig } from "@/lib/app-config";
 import { fetchWithRetry } from "./retry";
 import { cleanMetadataText, safeImageUrl } from "./normalize";
 import { stableImageResultId } from "../query_understanding";
@@ -9,13 +10,13 @@ export const bingImageProvider: ImageSearchProvider = {
   name: "Bing Image Search API",
   requiresCredentials: true,
   isConfigured() {
-    return Boolean(process.env.BING_IMAGE_SEARCH_API_KEY?.trim());
+    return Boolean(readAppConfig().bingKey);
   },
   async search({ query, spec, limit, page = 1 }) {
-    const apiKey = process.env.BING_IMAGE_SEARCH_API_KEY?.trim();
-    if (!apiKey) throw new Error("BING_IMAGE_SEARCH_API_KEY is not configured.");
+    const apiKey = readAppConfig().bingKey;
+    if (!apiKey) throw new Error("Add a Bing Image Search key in Settings → This Computer & Admin.");
 
-    const endpoint = (process.env.BING_IMAGE_SEARCH_ENDPOINT?.trim() || "https://api.bing.microsoft.com/v7.0/images/search").replace(/\/$/, "");
+    const endpoint = (readAppConfig().bingEndpoint || "https://api.bing.microsoft.com/v7.0/images/search").replace(/\/$/, "");
     const count = Math.max(1, Math.min(50, limit));
     const offset = Math.max(0, (page - 1) * count);
     const params = new URLSearchParams({

@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 import type { ChatStreamEvent, SkillGuiArtifact, SkillJsxNode } from "@/interface/chat";
 import { inputDirectory, isUploadedFileId, type UploadedInputFile } from "@/lib/files/user-input";
 import { skillOutputDirectory } from "@/lib/files/user-output";
+import { stockfishEnv } from "@/lib/app-config";
 
 export type SkillMode = "rp" | "coding" | "agentic" | "live" | "chess" | "all";
 export type SkillFunction = { name: string; description: string; details: string; signature: string; parameters: Record<string, unknown> };
@@ -482,7 +483,7 @@ export async function runSkillFunction(
     } : {};
     const child = spawn(pythonExecutable, [path.join(skillsDirectory(), "bridge.py"), skill.id, functionName], {
       cwd: path.join(skillsDirectory(), skill.directory),
-      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", NODE_ENV: process.env.NODE_ENV ?? "production", PYTHONIOENCODING: "utf-8", PYTHONUNBUFFERED: "1", HINA_SKILL_ID: skill.id, ...(outputDirectory ? { HINA_OUTPUT_DIR: outputDirectory } : {}), ...(process.env.STOCKFISH_PATH ? { STOCKFISH_PATH: process.env.STOCKFISH_PATH } : {}), ...playerDesktopEnv, ...(needsPlayerRuntime && playerStoragePath ? { HINA_PLAYER_STORAGE_PATH: playerStoragePath } : {}), ...sessionEnv, ...(skill.id === "manage-files" ? { HINA_SANDBOX_NETWORK_POLICY: sandboxSettings?.sandboxNetworkPolicy ?? "allow", ...(sandboxSettings?.allowDestructiveReset ? { HINA_ALLOW_DESTRUCTIVE_RESET: "1" } : {}), ...((sandboxSettings?.permissionMode === "allow" || sandboxSettings?.allowHostReadonlyPaths) && sandboxSettings.hostReadonlyPaths?.length ? { HINA_HOST_READONLY_PATHS_JSON: JSON.stringify(sandboxSettings.hostReadonlyPaths) } : {}), ...(sandboxSettings?.shell ? shellEnv(sandboxSettings.shell) : {}) } : {}), ...inputFilesEnv },
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", NODE_ENV: process.env.NODE_ENV ?? "production", PYTHONIOENCODING: "utf-8", PYTHONUNBUFFERED: "1", HINA_SKILL_ID: skill.id, ...(outputDirectory ? { HINA_OUTPUT_DIR: outputDirectory } : {}), ...stockfishEnv(), ...playerDesktopEnv, ...(needsPlayerRuntime && playerStoragePath ? { HINA_PLAYER_STORAGE_PATH: playerStoragePath } : {}), ...sessionEnv, ...(skill.id === "manage-files" ? { HINA_SANDBOX_NETWORK_POLICY: sandboxSettings?.sandboxNetworkPolicy ?? "allow", ...(sandboxSettings?.allowDestructiveReset ? { HINA_ALLOW_DESTRUCTIVE_RESET: "1" } : {}), ...((sandboxSettings?.permissionMode === "allow" || sandboxSettings?.allowHostReadonlyPaths) && sandboxSettings.hostReadonlyPaths?.length ? { HINA_HOST_READONLY_PATHS_JSON: JSON.stringify(sandboxSettings.hostReadonlyPaths) } : {}), ...(sandboxSettings?.shell ? shellEnv(sandboxSettings.shell) : {}) } : {}), ...inputFilesEnv },
       stdio: "pipe",
       shell: false,
       detached: process.platform !== "win32",

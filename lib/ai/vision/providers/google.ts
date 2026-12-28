@@ -1,3 +1,4 @@
+import { readAppConfig } from "@/lib/app-config";
 import { fetchWithRetry } from "./retry";
 import { cleanMetadataText, safeImageUrl } from "./normalize";
 import { stableImageResultId } from "../query_understanding";
@@ -9,12 +10,12 @@ export const googleImageProvider: ImageSearchProvider = {
   name: "Google Programmable Search",
   requiresCredentials: true,
   isConfigured() {
-    return Boolean(process.env.GOOGLE_CSE_API_KEY?.trim() && process.env.GOOGLE_CSE_CX?.trim());
+    return Boolean(readAppConfig().googleKey && readAppConfig().googleCx);
   },
   async search({ query, spec, limit, page = 1 }) {
-    const apiKey = process.env.GOOGLE_CSE_API_KEY?.trim();
-    const cx = process.env.GOOGLE_CSE_CX?.trim();
-    if (!apiKey || !cx) throw new Error("GOOGLE_CSE_API_KEY and GOOGLE_CSE_CX are required.");
+    const apiKey = readAppConfig().googleKey;
+    const cx = readAppConfig().googleCx;
+    if (!apiKey || !cx) throw new Error("Add a Google Custom Search key and engine ID in Settings → This Computer & Admin.");
 
     const num = Math.max(1, Math.min(10, limit));
     const start = Math.max(1, Math.min(91, (page - 1) * num + 1));

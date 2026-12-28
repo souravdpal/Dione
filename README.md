@@ -20,7 +20,7 @@ Conversations belong to the signed-in account. Memories are scoped by mode and, 
 
 - Chat can call built-in tools and Python skills for web search, image search, file operations, charts, media, and other tasks. Skills are discovered from `skills/`; the Skill Lab at `/skills` runs a skill function without making a model call.
 - Attach files to chats. Dione stores uploads per user and can use the `manage-files` skill to inspect, edit, and export working copies. The skill may use Docker or Bubblewrap isolation depending on the host setup.
-- In Coding mode the workspace panel opens as a mini-IDE you share with Dione: a file explorer with quick open, a CodeMirror editor where you accept or reject each of Dione's edits, a sandboxed terminal you both use (with approval for destructive commands and an "Ask Dione to fix" button on failures), a live preview, and a Problems tab with TypeScript and Python diagnostics. The editor's **Run** button (F5 or Ctrl/⌘+Enter) saves and runs the open file in the terminal. Servers, games, and watchers keep running in the background with live logs and a Stop button, so neither you nor Dione waits on them. Desktop programs such as tkinter or pygame games open their window on your own screen; this works only for the `HINA_PC_OWNER_USER_ID` account, and the program's libraries must be installed (for example the system Tk package for tkinter).
+- In Coding mode the workspace panel opens as a mini-IDE you share with Dione: a file explorer with quick open, a CodeMirror editor where you accept or reject each of Dione's edits, a sandboxed terminal you both use (with approval for destructive commands and an "Ask Dione to fix" button on failures), a live preview, and a Problems tab with TypeScript and Python diagnostics. The editor's **Run** button (F5 or Ctrl/⌘+Enter) saves and runs the open file in the terminal. Servers, games, and watchers keep running in the background with live logs and a Stop button, so neither you nor Dione waits on them. Desktop programs such as tkinter or pygame games open their window on your own screen; this works only for the admin account after it turns on **Settings → This Computer & Admin → Let my account use this computer**, and the program's libraries must be installed (for example the system Tk package for tkinter).
 - Skills can send progress and render image, video, player, link, download, terminal, diff, chart, HTML preview, safe interactive form, and chess artifacts in chat.
 - Export chat as Markdown. The workspace also includes search, a responsive sidebar, light/dark themes, and configurable typography.
 
@@ -32,7 +32,7 @@ Conversations belong to the signed-in account. Memories are scoped by mode and, 
 
 ### Optional local PC bridge
 
-Host PC access is disabled unless the operator sets `HINA_PC_OWNER_USER_ID` to the numeric ID of the trusted local account. Find the ID from `/api/auth/me` while signed in, set the variable in Dione's environment, and restart the app. Only that account can configure folders in **Settings → Read-only host paths** or use the host-command tools to browse files and preview supported images, audio, video, PDFs, and text. Other registered accounts cannot grant themselves host access.
+Host PC access is off by default. The first account created on a Dione install is its admin; the admin turns host access on for their own account in **Settings → This Computer & Admin**, with no restart. Only that account can configure folders in **Settings → Read-only host paths** or use the host-command tools to browse files and preview supported images, audio, video, PDFs, and text. Other registered accounts cannot grant themselves host access.
 
 Host command approval is a user confirmation step, not an operating-system sandbox. Approved commands run on the Dione host with the app process's operating-system access. Only enable this feature on a machine and account you trust.
 
@@ -54,12 +54,14 @@ From the repository root, run:
 That single command sets everything up and starts the development server. The first run takes a few minutes; later runs skip finished steps and start in seconds. It:
 
 1. checks for Node.js, npm and Python 3, and explains what to install if one is missing or too old;
-2. creates `data/` and `.env` (copied from `.env.example`), filling in `DATABASE_URL` and a random `AUTH_SECRET` only when they are missing or empty;
+2. creates `data/` (there is no `.env` to fill in: everything is configured in the app);
 3. installs npm packages when `node_modules` is missing or `package.json`, `package-lock.json` or the Node.js version changed;
 4. creates `.venv` and installs `requirements.txt` for Python skills (a failure here is reported but does not stop the app);
 5. generates the Prisma client and applies `prisma/migrations` to `data/app.db`.
 
-Open the URL it prints (usually <http://127.0.0.1:3000>), create an account, then set the chat provider endpoint, model, and API key in **Settings**. Press Ctrl+C to stop.
+Open the URL it prints (usually <http://127.0.0.1:3000>), create an account, then set the chat provider endpoint, model, and API key in **Settings**. The first account becomes the install's admin. Press Ctrl+C to stop.
+
+Dione needs no environment variables. On first start it creates `data/config.json` (readable only by the app's user) with a random sign-in secret; install-wide options live in **Settings → This Computer & Admin** and are saved there. An existing `.env` is imported once into that file the first time it is created, after which `.env` can be deleted.
 
 The database is managed with Prisma migrations, not `prisma db push`: `data/app.db` also holds chat, memory and vision tables that Prisma does not model, and `db push` would drop them. If `data/app.db` was created with `db push`, `Dione.sh` backs it up to `data/app.db.pre-baseline-*.bak` and records the existing migrations, or stops and shows the differences when the database does not match `prisma/schema.prisma`.
 
@@ -71,7 +73,6 @@ python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install -r requirements.txt
 mkdir -p data
-[ -f .env ] || cp .env.example .env   # then set AUTH_SECRET to 32+ random characters
 npx prisma generate --schema prisma/schema.prisma
 npx prisma migrate deploy --schema prisma/schema.prisma
 npm run dev
@@ -88,7 +89,7 @@ npm run start
 
 ### Dione launcher and optional tunnel
 
-`Dione.sh` runs `dev` when given no command, and runs the setup steps above before `dev`, `prod`, `build` and the service's `serve`. `./Dione.sh setup` runs only the setup. It warns, without changing anything, when the `JWT_SECRET` or `AUTH_SECRET` used for sign-in is shorter than 32 characters. The development command chooses a free port starting at `HINA_PORT`, then `PORT`, then `3000`; the production command builds automatically if needed. Setup output from Prisma is kept in `.dione-run/setup.log`, and pip output in `.dione-run/pip-install.log`.
+`Dione.sh` runs `dev` when given no command, and runs the setup steps above before `dev`, `prod`, `build` and the service's `serve`. `./Dione.sh setup` runs only the setup. The development command chooses a free port starting at `HINA_PORT`, then `PORT`, then `3000`; the production command builds automatically if needed. Setup output from Prisma is kept in `.dione-run/setup.log`, and pip output in `.dione-run/pip-install.log`.
 
 ```bash
 ./Dione.sh --help
@@ -128,8 +129,10 @@ Use `service start`, `stop`, or `restart` to control it, and `service uninstall`
 
 Open **Settings** after signing in to configure the chat model and optional providers. Chat, decision routing, RP, web search, image search/generation, speech, and transcription settings are separate. Provider credentials are stored server-side per account.
 
-- **Authentication:** Set `AUTH_SECRET` or `JWT_SECRET` to at least 32 random characters for any shared or public deployment. Do not use the built-in local fallback for a shared deployment. `Dione.sh` creates a secret in `.env` if missing; direct `npm run dev` does not. `.env.example` lists the supported optional variables.
-- **Chess:** Install Stockfish and put it on `PATH`, or set `STOCKFISH_PATH` for the server process.
+- **Authentication:** Nothing to set. Dione generates a 64-character signing secret in `data/config.json` on first start; keep `data/` private and persistent.
+- **This Computer & Admin:** The admin account sets install-wide options here: host PC access for their own account, the Stockfish path, keyed image-search providers (Bing, Google Custom Search, Unsplash, Pexels), an optional CLIP re-ranking endpoint, and which keyless image sources are used.
+- **GitHub:** The admin saves the bot's account token, or GitHub App ID and private key, under **Settings → GitHub Identity**.
+- **Chess:** Install Stockfish and put it on `PATH`, or enter its path in **Settings → This Computer & Admin**.
 - **Video:** Set an absolute local cache directory in the Local video player settings. Install `yt-dlp` from `requirements.txt` and a JavaScript runtime supported by the installed `yt-dlp` release.
 - **Host files:** Add only folders you intend Dione to browse. The app process must be able to read those folders.
 - **Python skills:** Install `requirements.txt` into the Python environment used by the server. Skill modules execute on the server, so review code before adding it.
@@ -142,7 +145,6 @@ The Dockerfile builds a production image and the entrypoint applies pending Pris
 docker build -t dione:local .
 docker run --name dione -p 3000:3000 \
   -v dione-data:/app/data \
-  -e AUTH_SECRET="replace-with-a-random-secret-of-32-characters-or-more" \
   dione:local
 ```
 
