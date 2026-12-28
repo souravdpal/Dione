@@ -22,7 +22,7 @@ export function applySubagentEvent(runs: ChatSubagentRun[] | undefined, event: S
     return [...current, ...event.runs.filter((run) => !known.has(run.id)).map((run) => ({ ...run, status: "pending" as const }))];
   }
   if (event.type === "subagent_spawn") {
-    const started: ChatSubagentRun = { id: event.id, role: event.role, goal: event.goal, status: "running", startedAt: now, activity: "running" };
+    const started: ChatSubagentRun = { id: event.id, role: event.role, goal: event.goal, status: "running", startedAt: now, activity: "running", ...(event.maxSteps ? { step: 0, maxSteps: event.maxSteps } : {}) };
     return current.some((run) => run.id === event.id)
       ? current.map((run) => run.id === event.id ? { ...run, ...started, progress: run.progress, handoffs: run.handoffs } : run)
       : [...current, started];
@@ -30,23 +30,37 @@ export function applySubagentEvent(runs: ChatSubagentRun[] | undefined, event: S
   return current.map((run) => {
     if (run.id !== event.id) return run;
     if (event.type === "subagent_status") {
+      const last = run.progress?.at(-1);
       return {
         ...run,
-        progress: [...(run.progress ?? []), event.message].slice(-MAX_PROGRESS_LINES),
+        progress: event.message && event.message !== last ? [...(run.progress ?? []), event.message].slice(-MAX_PROGRESS_LINES) : run.progress,
         ...(run.status === "running" ? { activity: event.state ?? "running" } : {}),
+        ...(typeof event.step === "number" ? { step: event.step } : {}),
+        ...(typeof event.tool === "string" ? { tool: event.tool || undefined } : {}),
       };
     }
     if (event.type === "subagent_message") {
       return { ...run, handoffs: [...(run.handoffs ?? []), { from: event.from, to: event.to, text: event.text, at: now }].slice(-MAX_HANDOFFS) };
     }
-    if (event.type === "subagent_done") return { ...run, status: "done", summary: event.summary, elapsedMs: event.elapsedMs, activity: undefined };
-    return { ...run, status: "error", error: event.error, elapsedMs: event.elapsedMs, activity: undefined };
+    if (event.type === "subagent_done") {
+      return {
+        ...run,
+        status: "done",
+        summary: event.summary,
+        elapsedMs: event.elapsedMs,
+        activity: undefined,
+        tool: undefined,
+        ...(event.issues?.length ? { issues: event.issues } : {}),
+        ...(event.confidence ? { confidence: event.confidence } : {}),
+      };
+    }
+    return { ...run, status: "error", error: event.error, elapsedMs: event.elapsedMs, activity: undefined, tool: undefined };
   });
 }
 
 /** After a reply ends, nothing can still be pending or running. */
 export function settleSubagentRuns(runs: ChatSubagentRun[], interrupted: boolean): ChatSubagentRun[] {
   return runs.map((run) => run.status === "pending" || run.status === "running"
-    ? { ...run, status: "error", activity: undefined, error: interrupted ? "Stopped before this step finished." : "Did not finish." }
+    ? { ...run, status: "error", activity: undefined, tool: undefined, error: interrupted ? "Stopped before this step finished." : "Did not finish." }
     : run);
 }

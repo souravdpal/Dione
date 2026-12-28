@@ -111,7 +111,7 @@ const RESULT_CONTRACT = `When you are done, reply with ONLY one JSON object (no 
 Use empty arrays when a field does not apply. Keep findings specific and short (at most 8).`;
 
 const MAX_TASKS = 4;
-const MAX_PARALLEL = 2;
+const MAX_PARALLEL = 3;
 const MAX_TOOL_CALLS_PER_STEP = 3;
 const MAX_TOOL_RESULT_CHARS = 6000;
 const ROLES: readonly SubagentRole[] = ["researcher", "coder", "ui-builder", "verifier", "critic"];
@@ -217,7 +217,8 @@ async function runSubagent(task: SubagentTask, deps: OrchestratorDeps, priorResu
   const tools = task.role === "critic" ? [] : deps.toolsFor(task.role);
   const allowed = new Set(tools.map((tool) => tool.function.name));
   const seenUrls = new Set<string>();
-  const progress = (message: string, state: ChatSubagentActivity = "running") => deps.onEvent({ type: "subagent_status", id: task.id, message: message.slice(0, 160), state });
+  const progress = (message: string, state: ChatSubagentActivity = "running", extra: { step?: number; tool?: string } = {}) =>
+    deps.onEvent({ type: "subagent_status", id: task.id, message: message.slice(0, 160), state, ...extra });
   const handoff = (text: string, toDione: boolean) => deps.onEvent({
     type: "subagent_message",
     id: task.id,
@@ -235,19 +236,20 @@ async function runSubagent(task: SubagentTask, deps: OrchestratorDeps, priorResu
     { role: "user", content: `User request and context:\n${deps.context.slice(0, 4000)}\n\nYour task: ${task.goal}${reviewMaterial}` },
   ];
 
-  deps.onEvent({ type: "subagent_spawn", id: task.id, role: task.role, goal: task.goal });
+  deps.onEvent({ type: "subagent_spawn", id: task.id, role: task.role, goal: task.goal, maxSteps: config.maxSteps });
   handoff(task.role === "critic" ? `Review ${plural(priorResults.length, "result")} for gaps and contradictions` : task.goal, false);
   let steps = 0;
   try {
     for (; steps < config.maxSteps; steps++) {
       const lastStep = steps === config.maxSteps - 1;
       if (lastStep && tools.length) messages.push({ role: "user", content: "This is your final step. Do not call tools; return the JSON result now from what you have." });
+      progress(steps === 0 ? (task.role === "critic" ? "Reading the other results" : "Planning the approach") : lastStep ? "Writing up the result" : "Reading what it found", "running", { step: steps + 1, tool: "" });
       const answer = await deps.callModel({ messages, tools: tools.length && !lastStep ? tools : undefined, maxTokens: config.maxTokens }, signal, (message, state) => progress(message, state));
       const calls = answer.tool_calls ?? [];
       if (!calls.length) {
         const result = toResult(task, answer.content ?? "", seenUrls, steps + 1, startedAt);
         handoff(handoffSummary(result), true);
-        deps.onEvent({ type: "subagent_done", id: task.id, summary: result.summary.slice(0, 400), elapsedMs: result.elapsedMs });
+        deps.onEvent({ type: "subagent_done", id: task.id, summary: result.summary.slice(0, 400), elapsedMs: result.elapsedMs, issues: result.issues, confidence: result.confidence });
         return result;
       }
       messages.push({ role: "assistant", content: answer.content ?? null, tool_calls: calls.slice(0, MAX_TOOL_CALLS_PER_STEP) });
@@ -257,8 +259,9 @@ async function runSubagent(task: SubagentTask, deps: OrchestratorDeps, priorResu
         if (!allowed.has(call.function.name)) {
           content = JSON.stringify({ error: `Tool "${call.function.name}" is not available to the ${task.role} subagent. Available: ${[...allowed].join(", ") || "none"}.` });
         } else {
+          progress("", "running", { tool: call.function.name });
           try {
-            content = await deps.runTool(call, signal, progress);
+            content = await deps.runTool(call, signal, (label) => progress(label));
           } catch (error) {
             if (signal.aborted) throw error;
             content = JSON.stringify({ error: error instanceof Error ? error.message.slice(0, 300) : "Tool failed." });

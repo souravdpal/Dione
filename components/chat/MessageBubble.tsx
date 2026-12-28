@@ -12,15 +12,15 @@ import { extractYouTubeId, isImageUrl, LinkArtifacts } from "./LinkArtifacts";
 import { SkillArtifacts } from "./SkillArtifacts";
 import { VisionGallery } from "./VisionGallery";
 import { inferGalleryPresentation, parseGalleryDirective } from "@/lib/ai/vision/presentation";
-import { ActivityCard } from "./ActivityCard";
-import { AgentActivityPanel } from "./AgentActivityPanel";
 import { FileName } from "./FileName";
+import { InlineWorkerCrew } from "./InlineWorkerCrew";
 import { groundImageQuery, imageResultMatches } from "@/lib/ai/image-relevance";
 
 interface MessageBubbleProps {
   message: Message;
   conversationId?: string;
   isStreaming?: boolean;
+  showAssistantIdentity?: boolean;
   interactiveActive?: boolean;
   onRegenerate?: () => void;
   onContinue?: () => void;
@@ -71,6 +71,7 @@ function MessageBubbleView({
   message,
   conversationId,
   isStreaming = false,
+  showAssistantIdentity = false,
   interactiveActive = false,
   onRegenerate,
   onContinue,
@@ -132,12 +133,6 @@ function MessageBubbleView({
     };
   }).filter((search) => search.kind !== "images" || search.results.length > 0);
 
-  const hasActivity = Boolean(
-    message.activityFeed?.length ||
-    message.activity?.length ||
-    message.progressMessages?.length
-  );
-  const isActivelyWorking = isStreaming || Boolean(message.activityStatus);
   const hasMessageCardContent = Boolean(message.content.trim() || message.skillArtifacts?.length);
 
   const handleCopy = async () => {
@@ -307,7 +302,7 @@ function MessageBubbleView({
   }
 
   return (
-    <div id={`chat-message-${message.id}`} className="hina-msg-contain group flex items-start gap-3 sm:gap-4">
+    <div id={`chat-message-${message.id}`} className="hina-msg-contain group flex items-start gap-0">
       {assistantImageUrl ? (
         <button
           type="button"
@@ -324,12 +319,7 @@ function MessageBubbleView({
             className="h-full w-full object-cover object-[50%_15%]"
           />
         </button>
-      ) : (
-        <div className="relative mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center">
-          <DioneAvatar state="idle" animated={false} size={40} />
-          {isActivelyWorking && <span aria-hidden="true" className="absolute inset-0.5 animate-ping rounded-full border border-violet-400/50" />}
-        </div>
-      )}
+      ) : null}
 
       {avatarOpen && assistantImageUrl && typeof document !== "undefined" && createPortal(
         <div
@@ -364,10 +354,12 @@ function MessageBubbleView({
 
       <div className="min-w-0 flex-1">
         {/* Assistant header meta */}
-        <div className="mb-1.5 flex flex-wrap items-center gap-2">
-          <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+        <div className="mb-1 flex flex-wrap items-center gap-2">
+          {showAssistantIdentity && !assistantImageUrl && !message.subagents?.length && <DioneAvatar state={isStreaming ? "streaming" : "idle"} size={29} alive />}
+          <span className="text-[13px] font-semibold text-zinc-900 dark:text-zinc-100">
             {assistantName || "Dione"}
           </span>
+          {showAssistantIdentity && <span className={`h-1.5 w-1.5 rounded-full ${isStreaming ? "animate-pulse bg-violet-400" : "bg-emerald-400"}`} title={isStreaming ? "Reply in progress" : "Here with you"} />}
           {modeInfo && (
             <span
               className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${modeInfo.badgeClass}`}
@@ -381,36 +373,16 @@ function MessageBubbleView({
           <span className="text-[11px] text-zinc-400 dark:text-zinc-500">
             {message.timestamp}
           </span>
-          {isStreaming && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-violet-500/20 bg-violet-50 px-2 py-0.5 text-[10px] font-medium text-violet-700 dark:border-violet-400/25 dark:bg-violet-500/15 dark:text-violet-200">
-              <span className="inline-flex items-center gap-0.5" aria-hidden="true">
-                <span className="thinking-wave-dot h-1 w-1 rounded-full bg-violet-400" style={{ animationDelay: "0ms" }} />
-                <span className="thinking-wave-dot h-1 w-1 rounded-full bg-indigo-400" style={{ animationDelay: "150ms" }} />
-                <span className="thinking-wave-dot h-1 w-1 rounded-full bg-violet-300" style={{ animationDelay: "300ms" }} />
-              </span>
-              <span className="thinking-shimmer">Responding…</span>
-            </span>
-          )}
         </div>
 
-        {Boolean(message.subagents?.length) && (
-          <div className="mb-2">
-            <AgentActivityPanel runs={message.subagents ?? []} active={isActivelyWorking} />
-          </div>
-        )}
-
-        {/* Live or completed activity card (never hidden while thinking/searching) */}
-        {(isActivelyWorking || hasActivity) && (
-          <div className={hasMessageCardContent || visibleSearches.length ? "mb-2" : ""}>
-            <ActivityCard
-              activityStatus={message.activityStatus}
-              activityFeed={message.activityFeed}
-              progressMessages={message.progressMessages}
-              activity={message.activity}
-              active={isActivelyWorking}
-            />
-          </div>
-        )}
+        <InlineWorkerCrew
+          messageId={message.id}
+          runs={message.subagents}
+          feed={message.activityFeed}
+          live={isStreaming || Boolean(message.activityStatus)}
+          writing={Boolean(message.content.trim())}
+          defaultOpen={showAssistantIdentity}
+        />
 
         {/* Rich message card — only rendered once text or skill artifacts exist */}
         {hasMessageCardContent && (

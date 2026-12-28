@@ -30,11 +30,12 @@ import { ChatInput, type ComposerCommand } from "./ChatInput";
 import { ChatSidebar } from "./ChatSidebar";
 import { EmptyState } from "./EmptyState";
 import { MessageBubble } from "./MessageBubble";
-import { ActivityCard } from "./ActivityCard";
 import { DioneBuddy, type BuddyNudge } from "@/components/brand/DioneBuddy";
+import { toolKind, visibleToolEntries } from "./InlineWorkerCrew";
+import { BuddyNowPanel } from "./BuddyNowPanel";
 import type { AvatarState } from "@/components/brand/DioneAvatar";
 import type { HelpContext } from "@/interface/assistant";
-import { reactToReply } from "./buddy-reactions";
+import { reviewReply, type BuddyAction } from "./buddy-reactions";
 import { applySubagentEvent, isSubagentEvent, settleSubagentRuns } from "@/lib/ai/agents/runs";
 import { downloadChatMarkdown } from "@/lib/export-chat";
 import { applyFontSettings, loadFontSettings } from "@/lib/font-settings";
@@ -1385,9 +1386,10 @@ export function ChatWorkspace() {
   const [buddyComment, setBuddyComment] = useState<BuddyNudge | null>(null);
   const lastAssistantRef = useRef(lastAssistant);
   const turnSeenRef = useRef(false);
-  const replyCountRef = useRef(0);
+  const activeModeRef = useRef(activeSession.mode);
   useEffect(() => {
     lastAssistantRef.current = lastAssistant;
+    activeModeRef.current = activeSession.mode;
   });
   useEffect(() => {
     if (isTurnActive) {
@@ -1398,10 +1400,9 @@ export function ChatWorkspace() {
     turnSeenRef.current = false;
     const message = lastAssistantRef.current;
     if (!message) return;
-    replyCountRef.current += 1;
-    const comment = reactToReply(message, replyCountRef.current);
+    const comment = reviewReply(message, activeModeRef.current).nudge;
     const timer = window.setTimeout(() => {
-      setBuddyHappy(true);
+      setBuddyHappy(!comment);
       if (comment) setBuddyComment(comment);
     }, 600);
     return () => window.clearTimeout(timer);
@@ -1412,8 +1413,33 @@ export function ChatWorkspace() {
     return () => window.clearTimeout(timer);
   }, [buddyHappy]);
 
-  const buddyMood: AvatarState = toolsRunning ? "tool" : streamingMessageId ? "streaming" : isWaitingForResponse ? "thinking" : buddyHappy ? "happy" : "idle";
-  const buddyMoodLabel = { tool: "Using tools…", streaming: "Writing…", thinking: "Thinking…", happy: "All done!", idle: "", listening: "" }[buddyMood];
+  const liveRuns = isTurnActive ? (lastAssistant?.subagents ?? []).filter((run) => run.status === "running" || run.status === "pending") : [];
+  const runningWorkers = liveRuns.filter((run) => run.status === "running").length;
+  const liveTools = isTurnActive ? visibleToolEntries(lastAssistant?.activityFeed).filter((entry) => entry.status === "running") : [];
+  const delegated = Boolean(isTurnActive && lastAssistant?.subagents?.length);
+  const buddyMood: AvatarState = toolsRunning || liveRuns.length ? "tool" : streamingMessageId ? "streaming" : isWaitingForResponse ? "thinking" : buddyHappy ? "happy" : "idle";
+  const currentTool = liveTools.at(-1);
+  const buddyMoodLabel = liveRuns.length
+    ? runningWorkers ? `${runningWorkers} ${runningWorkers === 1 ? "worker" : "workers"} on it` : "Sending out workers"
+    : currentTool
+      ? toolKind(currentTool) === "command" ? "Running a command" : toolKind(currentTool) === "search" ? "Looking it up" : toolKind(currentTool) === "files" ? "Checking files" : "Using a tool"
+      : streamingMessageId ? "Writing" : isWaitingForResponse ? "Thinking" : "";
+  // Dione stays in the chat with her workers until the reply is finished.
+  const buddyAway = delegated && lastAssistant
+    ? { targetId: `dione-hub-${lastAssistant.id}`, label: liveRuns.length ? `With ${runningWorkers || liveRuns.length} ${(runningWorkers || liveRuns.length) === 1 ? "worker" : "workers"}` : "Writing it up" }
+    : null;
+  const lastReview = isTurnActive ? { notes: [], actions: [], nudge: null } : reviewReply(lastAssistant, activeSession.mode);
+  const seriousNotes = lastReview.notes.filter((note) => note.tone !== "info").length;
+  const buddyBadge = isTurnActive
+    ? { count: liveRuns.length + liveTools.length, tone: "work" as const }
+    : { count: seriousNotes, tone: "alert" as const };
+  const runBuddyAction = (action: BuddyAction) => {
+    if (action.kind === "regenerate") void handleRegenerateLast();
+    else if (action.kind === "continue") {
+      if (activeSession.taskState?.status === "interrupted") handleContinueTask();
+      else void submitQuery("Continue from where your last reply stopped.");
+    } else if (action.prompt) void submitQuery(action.prompt);
+  };
   const activeModeLabel = CHAT_MODES.find((mode) => mode.id === activeSession.mode)?.label ?? activeSession.mode;
   const buddyContext: HelpContext = {
     page: "chat",
@@ -1704,6 +1730,7 @@ export function ChatWorkspace() {
                     settings={settings}
                     userPrompt={userPrompt}
                     isStreaming={isStreaming}
+                    showAssistantIdentity={isLastAssistant}
                     interactiveActive={isLastAssistant && isWaitingForResponse && msg.content !== "Stopped by you."}
                     externalOpenRequest={visionOpenRequest}
                     onVisionFollowup={(prompt) => submitQuery(prompt)}
@@ -1750,12 +1777,37 @@ export function ChatWorkspace() {
       <PcExplorerModal open={pcOpen} onClose={() => setPcOpen(false)} onAskAbout={(prompt) => setInput(prompt)} />
 
       <DioneBuddy
-        dock="chat"
+        dock={workspaceOpen ? "chat-workspace" : "chat"}
+        movable
+        away={buddyAway}
+        badge={buddyBadge}
+        panelTop={(close) => (
+          <BuddyNowPanel
+            conversationId={activeSession.id}
+            message={lastAssistant}
+            turnActive={isTurnActive}
+            review={lastReview}
+            onStop={handleStopStreaming}
+            onJump={(id) => {
+              close();
+              document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "center" });
+            }}
+            onAction={(action) => {
+              close();
+              runBuddyAction(action);
+            }}
+            onOpenTerminal={() => {
+              close();
+              setWorkspaceOpen(true);
+              setWorkspaceTabRequest((prev) => ({ tab: "terminal", nonce: (prev?.nonce ?? 0) + 1 }));
+            }}
+          />
+        )}
         context={buddyContext}
         mood={buddyMood}
         moodLabel={buddyMoodLabel}
         nudge={buddyComment}
-        greeting="Hey! I'm hanging out right here while we chat. Ask me to sum things up, explain a reply more simply, or suggest what to ask next."
+        greeting="I keep watch over this chat: what's running, anything that went wrong in a reply, and quick next steps. You can also ask me about the conversation."
         placeholder="Ask me about this chat…"
         onAction={(id) => { if (id === "settings") router.push("/settings"); }}
       />

@@ -1,12 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ArrowRight, ArrowUp, ChevronDown, EyeOff, Sparkles, X } from "lucide-react";
+import { ArrowDownToLine, ArrowRight, ArrowUp, ChevronDown, EyeOff, Sparkles, X } from "lucide-react";
 import { DioneAvatar, type AvatarState } from "@/components/brand/DioneAvatar";
 import type { HelpContext, HelpMessage } from "@/interface/assistant";
 import { guideTopic, localAnswer } from "@/lib/help/guide";
 
-export type BuddyNudge = { id: string; text: string; ask?: string };
+/** `ask` puts a question to Dione; `cta` only opens her panel. */
+export type BuddyNudge = { id: string; text: string; ask?: string; cta?: string };
 
 type ChatEntry = HelpMessage & { offline?: boolean; pending?: boolean };
 
@@ -106,8 +107,10 @@ function RichText({ text, actions, onAction }: { text: string; actions: HelpCont
  * about whatever the user is looking at, and answers questions about it.
  */
 const DOCKS = {
-  corner: { wrap: "bottom-4 right-4 sm:bottom-5 sm:right-5", tab: "bottom-24", orb: 64 },
-  chat: { wrap: "bottom-[8.5rem] right-2 sm:bottom-32 sm:right-5", tab: "bottom-40", orb: 56 },
+  corner: { wrap: "bottom-4 right-4 sm:bottom-5 sm:right-5", tab: "bottom-24", orb: 76 },
+  chat: { wrap: "bottom-[5.75rem] right-3 sm:bottom-20 sm:right-6", tab: "bottom-28", orb: 72 },
+  // Slide the buddy into the chat pane when the workspace takes the right side.
+  "chat-workspace": { wrap: "bottom-[5.75rem] right-3 sm:bottom-20 sm:right-[380px]", tab: "bottom-28", orb: 72 },
 } as const;
 
 export function DioneBuddy({
@@ -121,6 +124,10 @@ export function DioneBuddy({
   greeting,
   placeholder = "Ask Dione about this screen…",
   dock = "corner",
+  movable = false,
+  panelTop,
+  badge,
+  away,
 }: {
   context: HelpContext;
   nudge?: BuddyNudge | null;
@@ -135,6 +142,14 @@ export function DioneBuddy({
   greeting?: string;
   placeholder?: string;
   dock?: keyof typeof DOCKS;
+  /** Let the user drag the orb out of the way; a tap still opens the panel. */
+  movable?: boolean;
+  /** Live content shown above the conversation in the open panel; `close` hides the panel. */
+  panelTop?: (close: () => void) => ReactNode;
+  /** A count on the orb: things running ("work") or things that need a look ("alert"). */
+  badge?: { count: number; tone: "work" | "alert" } | null;
+  /** While set, Dione flies into the element with this id and a pill offers to jump there. */
+  away?: { targetId: string; label: string } | null;
 }) {
   const place = DOCKS[dock];
   const hiddenSnapshot = useSyncExternalStore(subscribeHidden, readHidden, () => null);
@@ -146,10 +161,14 @@ export function DioneBuddy({
   const [focused, setFocused] = useState(false);
   const [busy, setBusy] = useState<"idle" | "thinking" | "streaming">("idle");
   const [happy, setHappy] = useState(false);
-  const [bubble, setBubble] = useState<{ text: string; ask?: string } | null>(null);
+  const [bubble, setBubble] = useState<{ text: string; ask?: string; cta?: string } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const dragRef = useRef<{ pointerId: number; x: number; y: number; startX: number; startY: number; moved: boolean } | null>(null);
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const orbRef = useRef<HTMLDivElement | null>(null);
+  const flightRef = useRef<{ targetId: string | null; animation: Animation | null }>({ targetId: null, animation: null });
   const contextRef = useRef(context);
   useEffect(() => {
     contextRef.current = context;
@@ -160,10 +179,10 @@ export function DioneBuddy({
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  const showBubble = useCallback((id: string, text: string, ask?: string, ms = 9000) => {
+  const showBubble = useCallback((id: string, text: string, ask?: string, ms = 9000, cta?: string) => {
     if (seen(id)) return;
     markSeen(id);
-    setBubble({ text, ask });
+    setBubble({ text, ask, cta });
     window.setTimeout(() => setBubble((current) => (current?.text === text ? null : current)), ms);
   }, []);
 
@@ -176,7 +195,7 @@ export function DioneBuddy({
 
   useEffect(() => {
     if (!nudge || !mounted || hidden || open) return;
-    const timer = window.setTimeout(() => showBubble(`nudge:${nudge.id}`, nudge.text, nudge.ask, 14000), 400);
+    const timer = window.setTimeout(() => showBubble(`nudge:${nudge.id}`, nudge.text, nudge.ask, 14000, nudge.cta), 400);
     return () => window.clearTimeout(timer);
   }, [nudge, mounted, hidden, open, showBubble]);
 
@@ -264,8 +283,39 @@ export function DioneBuddy({
     setOpen(true);
     setBubble(null);
     if (question) void ask(question);
-    else window.setTimeout(() => inputRef.current?.focus(), 60);
-  }, [ask]);
+    else if (!panelTop) window.setTimeout(() => inputRef.current?.focus(), 60);
+  }, [ask, panelTop]);
+
+  const awayTarget = away?.targetId ?? null;
+  // Fly the orb into the target (and back) with WAAPI so the trip stays on the compositor.
+  useEffect(() => {
+    const orb = orbRef.current;
+    const flight = flightRef.current;
+    const previous = flight.targetId;
+    flight.targetId = awayTarget;
+    if (!orb || previous === awayTarget) return;
+    flight.animation?.cancel();
+    flight.animation = null;
+    const targetId = awayTarget ?? previous;
+    const target = targetId ? document.getElementById(targetId) : null;
+    const home = orb.getBoundingClientRect();
+    const there = target?.getBoundingClientRect();
+    const visible = there && there.width > 0 && there.bottom > 0 && there.top < window.innerHeight;
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!visible || reduce) {
+      flight.animation = orb.animate([{ opacity: awayTarget ? 1 : 0 }, { opacity: awayTarget ? 0 : 1 }], { duration: reduce ? 1 : 260, fill: awayTarget ? "forwards" : "none" });
+      return;
+    }
+    const dx = there.left + there.width / 2 - (home.left + home.width / 2);
+    const dy = there.top + there.height / 2 - (home.top + home.height / 2);
+    const scale = Math.max(0.3, Math.min(1, there.width / home.width));
+    const frames: Keyframe[] = [
+      { transform: "none", opacity: 1 },
+      { transform: `translate(${dx * 0.55}px, ${dy * 0.45 - 70}px) scale(${(1 + scale) / 2}) rotate(-12deg)`, opacity: 1, offset: 0.55 },
+      { transform: `translate(${dx}px, ${dy}px) scale(${scale})`, opacity: 0 },
+    ];
+    flight.animation = orb.animate(awayTarget ? frames : [...frames].reverse(), { duration: 720, easing: "cubic-bezier(.45,0,.2,1)", fill: awayTarget ? "forwards" : "none" });
+  }, [awayTarget]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -292,10 +342,10 @@ export function DioneBuddy({
   };
 
   const avatarState: AvatarState = busy === "thinking" ? "thinking" : busy === "streaming" ? "streaming" : happy ? "happy" : focused || input ? "listening" : "idle";
-  const status = busy === "thinking" ? "Thinking…" : busy === "streaming" ? "Typing…" : happy ? "Happy to help!" : focused ? "Listening…" : `Your guide · ${topic?.title ?? page?.title ?? "Dione"}`;
+  const status = busy === "thinking" ? "Working out a helpful answer" : busy === "streaming" ? "Writing back to you" : happy ? "Ready when you are" : focused ? "Listening to you" : `Here with you · ${topic?.title ?? page?.title ?? "Dione"}`;
 
   const working = Boolean(mood && mood !== "idle" && mood !== "happy");
-  const shownBubble = working ? null : bubble;
+  const shownBubble: { text: string; ask?: string; cta?: string } | null = away ? null : working && moodLabel ? { text: moodLabel } : bubble;
 
   if (!mounted) return null;
 
@@ -313,7 +363,11 @@ export function DioneBuddy({
   }
 
   return (
-    <div className={`pointer-events-none fixed ${place.wrap} z-40 flex flex-col items-end gap-3`}>
+    <div
+      data-active={working ? "true" : undefined}
+      style={movable && (offset.x || offset.y) ? { transform: `translate(${offset.x}px, ${offset.y}px)` } : undefined}
+      className={`dione-buddy-dock pointer-events-none fixed ${place.wrap} z-40 flex flex-col items-end gap-2.5`}
+    >
       {open && (
         <section
           role="dialog"
@@ -335,6 +389,7 @@ export function DioneBuddy({
           </header>
 
           <div ref={listRef} className="flex-1 space-y-3 overflow-y-auto px-4 py-4 text-[12.5px] leading-relaxed text-zinc-200">
+            {panelTop?.(() => setOpen(false))}
             <div className="dione-buddy-msg rounded-2xl rounded-tl-md border border-white/10 bg-white/[.04] px-3.5 py-2.5">
               {greeting ? (
                 <p>{greeting}</p>
@@ -423,45 +478,74 @@ export function DioneBuddy({
         </section>
       )}
 
-      {!open && !shownBubble && mood && mood !== "idle" && moodLabel && (
-        <div aria-live="polite" className="dione-buddy-bubble pointer-events-none mr-1 flex items-center gap-1.5 rounded-full border border-violet-300/20 bg-[#13111f]/90 px-3 py-1 text-[11px] text-violet-100 shadow-lg shadow-violet-950/40 backdrop-blur-md">
-          <span className="flex gap-0.5" aria-hidden="true">
-            {[0, 1, 2].map((d) => <span key={d} className="h-1 w-1 animate-bounce rounded-full bg-violet-300" style={{ animationDelay: `${d * 0.15}s` }} />)}
-          </span>
-          {moodLabel}
+      {!open && away && (
+        <div className="dione-buddy-bubble dione-buddy-away-pill pointer-events-auto mr-1 inline-flex items-center overflow-hidden rounded-full border border-violet-300/25 bg-[#100e1c]/92 text-[11px] font-medium text-violet-100 shadow-[0_8px_28px_-10px_rgba(124,58,237,.65)] backdrop-blur-xl">
+          <button
+            type="button"
+            onClick={() => document.getElementById(away.targetId)?.scrollIntoView({ behavior: "smooth", block: "center" })}
+            className="inline-flex items-center gap-1.5 py-1.5 pl-3 pr-2 transition hover:bg-white/10"
+          >
+            <ArrowDownToLine className="h-3.5 w-3.5 text-violet-300" /> {away.label}
+          </button>
+          <button type="button" onClick={() => openPanel()} aria-label="Open Dione" title="Open Dione" className="border-l border-white/10 py-1 pl-1.5 pr-2 transition hover:bg-white/10">
+            <DioneAvatar size={18} alive={false} animated={false} />
+          </button>
         </div>
       )}
 
       {!open && shownBubble && (
-        <div className="dione-buddy-bubble pointer-events-auto relative mr-2 max-w-[260px] rounded-2xl rounded-br-md border border-violet-300/25 bg-[#13111f]/95 px-3.5 py-2.5 text-[12px] leading-relaxed text-zinc-100 shadow-2xl shadow-violet-950/50 backdrop-blur-xl">
-          <button type="button" onClick={() => setBubble(null)} aria-label="Dismiss" className="absolute right-1.5 top-1.5 rounded p-0.5 text-zinc-500 hover:text-white">
-            <X className="h-3 w-3" />
-          </button>
-          <p className="pr-3">{shownBubble.text}</p>
-          {shownBubble.ask && (
-            <button type="button" onClick={() => openPanel(shownBubble.ask)} className="mt-2 inline-flex items-center gap-1 rounded-lg bg-violet-500/20 px-2 py-1 text-[11px] font-medium text-violet-100 transition hover:bg-violet-500/30">
-              <Sparkles className="h-3 w-3" /> {shownBubble.ask}
+        <div aria-live={working ? "polite" : undefined} className={`dione-buddy-bubble pointer-events-auto relative mr-2 max-w-[min(300px,calc(100vw-100px))] rounded-[20px] rounded-br-md border border-violet-300/25 bg-gradient-to-br from-[#21183b]/[.98] to-[#101522]/[.98] px-4 py-3 text-[12.5px] leading-relaxed text-zinc-100 shadow-[0_12px_40px_-12px_rgba(124,58,237,.6)] backdrop-blur-xl ${working ? "dione-buddy-speaking" : ""}`}>
+          {working ? <span aria-hidden="true" className="mr-2 inline-flex translate-y-0.5 gap-1">{[0, 1, 2].map((d) => <i key={d} className="dione-buddy-think-dot" style={{ animationDelay: `${d * 160}ms` }} />)}</span> : <button type="button" onClick={() => setBubble(null)} aria-label="Dismiss" className="absolute right-1.5 top-1.5 rounded p-0.5 text-zinc-500 hover:text-white"><X className="h-3 w-3" /></button>}
+          <span className="pr-3">{shownBubble.text}</span>
+          {(shownBubble.ask || shownBubble.cta) && (
+            <button type="button" onClick={() => openPanel(shownBubble.ask)} className="mt-2 flex items-center gap-1 rounded-lg bg-violet-500/20 px-2 py-1 text-[11px] font-medium text-violet-100 transition hover:bg-violet-500/30">
+              <Sparkles className="h-3 w-3" /> {shownBubble.ask ?? shownBubble.cta}
             </button>
           )}
           <span aria-hidden="true" className="absolute -bottom-1.5 right-5 h-3 w-3 rotate-45 border-b border-r border-violet-300/25 bg-[#13111f]" />
         </div>
       )}
 
-      <button
-        type="button"
-        onClick={() => (open ? setOpen(false) : openPanel())}
-        aria-label={open ? "Close Dione" : "Ask Dione for help"}
-        aria-expanded={open}
-        title="Ask Dione (?)"
-        style={{ width: place.orb + 4, height: place.orb + 4 }}
-        className="dione-buddy-enter pointer-events-auto group relative grid place-items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+      <div
+        ref={orbRef}
+        title={movable ? "Ask Dione (drag to move her)" : "Ask Dione for help"}
+        onPointerDown={movable ? (event) => {
+          dragRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, startX: offset.x, startY: offset.y, moved: false };
+        } : undefined}
+        onPointerMove={movable ? (event) => {
+          const drag = dragRef.current;
+          if (!drag || drag.pointerId !== event.pointerId) return;
+          if (!drag.moved) {
+            if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 6) return;
+            drag.moved = true;
+            // Capturing redirects the eventual click to this wrapper, so a drag never opens the panel.
+            event.currentTarget.setPointerCapture(event.pointerId);
+          }
+          const rect = event.currentTarget.getBoundingClientRect();
+          const x = drag.startX + event.clientX - drag.x;
+          const y = drag.startY + event.clientY - drag.y;
+          setOffset({
+            x: Math.max(-rect.left + offset.x, Math.min(window.innerWidth - rect.right + offset.x, x)),
+            y: Math.max(-rect.top + offset.y, Math.min(window.innerHeight - rect.bottom + offset.y, y)),
+          });
+        } : undefined}
+        onPointerUp={movable ? () => { dragRef.current = null; } : undefined}
+        onPointerCancel={movable ? () => { dragRef.current = null; } : undefined}
+        style={{ width: place.orb + 4, height: place.orb + 4, touchAction: movable ? "none" : undefined }}
+        className={`dione-buddy-enter group relative grid place-items-center rounded-full ${away ? "pointer-events-none" : "pointer-events-auto"} ${movable ? "cursor-grab active:cursor-grabbing" : ""}`}
       >
-        <span aria-hidden="true" className="dione-buddy-glow absolute inset-1 rounded-full bg-[radial-gradient(circle,rgba(168,140,255,.55),rgba(56,189,248,.18)_55%,transparent_70%)] blur-md" />
-        {shownBubble && !open && <span aria-hidden="true" className="dione-buddy-ping absolute inset-2 rounded-full border-2 border-violet-300/60" />}
-        <span className="dione-buddy-orb relative transition-transform duration-300 group-hover:scale-110 group-active:scale-95">
+        <span aria-hidden="true" className="dione-buddy-glow absolute inset-1 rounded-full bg-[radial-gradient(circle,rgba(168,140,255,.42),rgba(56,189,248,.12)_55%,transparent_70%)] blur-md" />
+        {shownBubble && !open && !working && <span aria-hidden="true" className="dione-buddy-ping absolute inset-2 rounded-full border-2 border-violet-300/60" />}
+        <span className="dione-buddy-orb relative z-10 transition-transform duration-300 group-hover:scale-105 group-active:scale-95">
           <DioneAvatar state={open ? avatarState : mood && mood !== "idle" ? mood : shownBubble ? "listening" : happy ? "happy" : "idle"} size={place.orb} alive />
         </span>
-      </button>
+        <button type="button" onClick={() => (open ? setOpen(false) : openPanel())} aria-label={open ? "Close Dione" : "Ask Dione for help"} aria-expanded={open} className="absolute inset-0 z-20 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-violet-400" />
+        {badge && badge.count > 0 && !open && !away && (
+          <span aria-label={badge.tone === "alert" ? `${badge.count} things to look at` : `${badge.count} running`} className={`pointer-events-none absolute right-0.5 top-0.5 z-30 grid h-5 min-w-5 place-items-center rounded-full px-1 text-[10px] font-bold tabular-nums shadow-lg ring-2 ring-[#0c0b14] ${badge.tone === "alert" ? "bg-amber-400 text-amber-950" : "bg-violet-400 text-violet-950"}`}>
+            {badge.count}
+          </span>
+        )}
+      </div>
     </div>
   );
 }

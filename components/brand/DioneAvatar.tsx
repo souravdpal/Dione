@@ -3,12 +3,12 @@
 import { useEffect, useId, useRef, type CSSProperties } from "react";
 
 const motion = {
-  idle:      { orbit: "3.6s",  float: "4.2s", halo: "4.2s", star: "4.4s", moon: "5.2s" },
-  listening: { orbit: "3s",    float: "3s",   halo: "2.4s", star: "3.4s", moon: "4.2s" },
-  thinking:  { orbit: "2.2s",  float: "2.2s", halo: "1.9s", star: "2.6s", moon: "2.8s" },
-  tool:      { orbit: "1.8s",  float: "2.0s", halo: "1.5s", star: "2.0s", moon: "2.2s" },
-  streaming: { orbit: "1.15s", float: "1.4s", halo: "1.2s", star: "1.5s", moon: "1.65s" },
-  happy:     { orbit: "1.6s",  float: "0.9s", halo: "1.3s", star: "1.6s", moon: "2s" },
+  idle:      { orbit: "5.2s",  float: "5.2s", halo: "5s", star: "5s", moon: "6s" },
+  listening: { orbit: "4.8s",  float: "4.4s", halo: "3.6s", star: "4.5s", moon: "5.5s" },
+  thinking:  { orbit: "4.6s",  float: "4.4s", halo: "3.6s", star: "4.5s", moon: "5.4s" },
+  tool:      { orbit: "4.3s",  float: "4.1s", halo: "3.4s", star: "4.2s", moon: "5.2s" },
+  streaming: { orbit: "4.2s",  float: "4s", halo: "3.2s", star: "4s", moon: "5s" },
+  happy:     { orbit: "4.5s",  float: "3.6s", halo: "3.4s", star: "4s", moon: "5s" },
 } as const;
 
 export type AvatarState = keyof typeof motion;
@@ -21,13 +21,6 @@ const haloColor: Record<AvatarState, string> = {
   streaming: "#a88cff",
   happy: "#f472b6",
 };
-
-const SPARKLES = [
-  { x: 6, y: 10, s: 1, d: "0s" },
-  { x: 58, y: 6, s: 0.8, d: "-0.35s" },
-  { x: 62, y: 50, s: 0.9, d: "-0.7s" },
-  { x: 2, y: 54, s: 0.7, d: "-1s" },
-];
 
 /**
  * Dione's orb. Every animated avatar blinks; `alive` (default for 64px and up) also makes her
@@ -121,58 +114,22 @@ export function DioneAvatar({
         <circle className="listen-ring" cx="32" cy="32" r="26" fill="none" stroke="#67e8f9" strokeWidth="1.6" strokeOpacity="0.8" />
       )}
 
-      {/* THINKING: counter-rotating amber + cyan radar rings */}
-      {animated && state === "thinking" && (
-        <>
-          <circle className="think-ring-a" cx="32" cy="32" r="28" fill="none" stroke="#fbbf24" strokeWidth="2.2" strokeLinecap="round" strokeDasharray="12 16" />
-          <circle className="think-ring-b" cx="32" cy="32" r="34" fill="none" stroke="#c084fc" strokeWidth="1.6" strokeLinecap="round" strokeDasharray="6 18" />
-        </>
-      )}
-
-      {/* TOOL: emerald telemetry ring + lock-on ping */}
-      {animated && state === "tool" && (
-        <>
-          <circle className="tool-ring" cx="32" cy="32" r="29" fill="none" stroke="#34d399" strokeWidth="2.4" strokeLinecap="round" strokeDasharray="18 12" />
-          <circle className="tool-ping" cx="32" cy="32" r="22" fill="none" stroke="#6ee7b7" strokeWidth="1.8" />
-        </>
-      )}
-
-      {/* STREAMING: bold sweeping neon arc + wide cyan/violet ripples */}
-      {animated && state === "streaming" && (
-        <>
-          <circle className="ripple-lg" cx="32" cy="32" r="24" fill="none" stroke="#67e8f9" strokeWidth="2.4" />
-          <circle className="ripple-lg" style={{ animationDelay: "-0.85s" }} cx="32" cy="32" r="24" fill="none" stroke="#a88cff" strokeWidth="2.2" />
-          <circle className="outer-arc" cx="32" cy="32" r="30" fill="none" stroke={`url(#${arcId})`} strokeWidth="2.9" strokeLinecap="round" strokeDasharray="62 128" />
-        </>
-      )}
-
-      {/* HAPPY: twinkling sparkles around the orb */}
-      {animated && state === "happy" && SPARKLES.map((p, i) => {
-        const r = 5 * p.s;
-        const k = r / 5;
-        return (
-          <path
-            key={i}
-            className="sparkle"
-            style={{ animationDelay: p.d, transformOrigin: `${p.x}px ${p.y}px` }}
-            d={`M${p.x} ${p.y - r}Q${p.x + k} ${p.y - k} ${p.x + r} ${p.y}Q${p.x + k} ${p.y + k} ${p.x} ${p.y + r}Q${p.x - k} ${p.y + k} ${p.x - r} ${p.y}Q${p.x - k} ${p.y - k} ${p.x} ${p.y - r}Z`}
-            fill={i % 2 ? "#67e8f9" : "#f9a8d4"}
-          />
-        );
-      })}
-
       <g className={animated ? "lean" : undefined}>
         <g className={animated ? "float" : undefined}>
           <Orbit moonDuration={m.moon} reverse={false} state={state} animated={animated} />
-          <circle cx="32" cy="32" r="17" fill={`url(#${coreId})`} stroke="#a88cff" strokeWidth="2.5" />
+          <circle cx="32" cy="32" r="18" fill={`url(#${coreId})`} stroke="#c4b5fd" strokeOpacity=".8" strokeWidth="1.5" />
           <g className={animated ? "gaze" : undefined}>
             <g className={animated ? "wink" : undefined}>
               <path className={animated ? "star" : undefined} d="M32 21Q33.5 27.5 40 29Q33.5 30.5 32 37Q30.5 30.5 24 29Q30.5 27.5 32 21Z" fill="#fff" />
             </g>
-            <circle className={animated ? "dot" : undefined} cx="39" cy="38" r="1.5" fill="#d9cbff" />
-            <circle className={animated ? "dot" : undefined} style={animated ? { animationDelay: "-1.1s" } : undefined} cx="25" cy="39" r="1.1" fill="#c9b6ff" />
           </g>
           <Orbit moonDuration={m.moon} reverse state={state} animated={animated} />
+          <g className={animated ? "buddy-arms" : undefined} fill="none" stroke="#e9ddff" strokeWidth="2.7" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M17 34Q10 34 7 25" />
+            <path d="M47 34Q54 34 57 24" />
+            <circle cx="7" cy="24" r="2.8" fill="#f0abfc" stroke="none" />
+            <circle cx="57" cy="23" r="2.8" fill="#f0abfc" stroke="none" />
+          </g>
         </g>
       </g>
     </svg>

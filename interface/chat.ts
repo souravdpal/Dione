@@ -75,6 +75,13 @@ export interface ChatSubagentRun {
   elapsedMs?: number;
   activity?: ChatSubagentActivity;
   handoffs?: ChatSubagentHandoff[];
+  /** 1-based model step the subagent is on, out of its role's `maxSteps` budget. */
+  step?: number;
+  maxSteps?: number;
+  /** Tool the subagent is running right now, cleared when the step's tools finish. */
+  tool?: string;
+  issues?: string[];
+  confidence?: "low" | "medium" | "high";
 }
 
 /**
@@ -321,10 +328,11 @@ export type ChatStreamEvent =
   | { type: "skill_artifact"; artifact: SkillGuiArtifact }
   | { type: "message_saved"; role: "user" | "assistant"; dbId: number }
   | { type: "subagent_plan"; runs: Array<{ id: string; role: ChatSubagentRole; goal: string }> }
-  | { type: "subagent_spawn"; id: string; role: ChatSubagentRole; goal: string }
-  | { type: "subagent_status"; id: string; message: string; state?: ChatSubagentActivity }
+  | { type: "subagent_spawn"; id: string; role: ChatSubagentRole; goal: string; maxSteps?: number }
+  /** `step` marks a new model step; `tool` names the tool now running, and `tool: ""` clears it. */
+  | { type: "subagent_status"; id: string; message: string; state?: ChatSubagentActivity; step?: number; tool?: string }
   | { type: "subagent_message"; id: string; from: "dione" | ChatSubagentRole; to: "dione" | ChatSubagentRole; text: string }
-  | { type: "subagent_done"; id: string; summary: string; elapsedMs: number }
+  | { type: "subagent_done"; id: string; summary: string; elapsedMs: number; issues?: string[]; confidence?: "low" | "medium" | "high" }
   | { type: "subagent_error"; id: string; error: string; elapsedMs: number }
   | ({ type: "context_usage" } & ChatContextUsage)
   /** Sent after `done`; the stream stays open briefly for it. */
