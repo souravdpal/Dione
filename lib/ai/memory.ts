@@ -323,6 +323,7 @@ function boundedMeta(meta: ChatMessageMeta | undefined): ChatMessageMeta {
   return {
     ...(meta.activityFeed?.length ? { activityFeed: meta.activityFeed.slice(-MAX_META_FEED_ITEMS) } : {}),
     ...(meta.webSearches?.length ? { webSearches: meta.webSearches.slice(-MAX_META_WEB_SEARCHES).map((search) => ({ ...search, results: search.results.slice(0, 10) })) } : {}),
+    ...(meta.subagents?.length ? { subagents: meta.subagents.slice(-8) } : {}),
     ...(meta.interrupted ? { interrupted: true } : {}),
   };
 }

@@ -13,6 +13,7 @@ import { SkillArtifacts } from "./SkillArtifacts";
 import { VisionGallery } from "./VisionGallery";
 import { inferGalleryPresentation, parseGalleryDirective } from "@/lib/ai/vision/presentation";
 import { ActivityCard } from "./ActivityCard";
+import { AgentPlanCard } from "./AgentPlanCard";
 import { groundImageQuery, imageResultMatches } from "@/lib/ai/image-relevance";
 
 interface MessageBubbleProps {
@@ -407,6 +408,12 @@ export function MessageBubble({
             </span>
           )}
         </div>
+
+        {Boolean(message.subagents?.length) && (
+          <div className="mb-2">
+            <AgentPlanCard runs={message.subagents ?? []} active={isActivelyWorking} />
+          </div>
+        )}
 
         {/* Live or completed activity card (never hidden while thinking/searching) */}
         {(isActivelyWorking || hasActivity) && (

@@ -28,6 +28,7 @@ import { ChatSidebar } from "./ChatSidebar";
 import { EmptyState } from "./EmptyState";
 import { MessageBubble } from "./MessageBubble";
 import { ActivityCard } from "./ActivityCard";
+import { applySubagentEvent, isSubagentEvent, settleSubagentRuns } from "@/lib/ai/agents/runs";
 import { downloadChatMarkdown } from "@/lib/export-chat";
 import { applyFontSettings, loadFontSettings } from "@/lib/font-settings";
 import { ModeSelector } from "./ModeSelector";
@@ -660,6 +661,13 @@ export function ChatWorkspace() {
       }));
       return;
     }
+    if (isSubagentEvent(event)) {
+      setSessions((prev) => prev.map((session) => session.id !== sessionId ? session : {
+        ...session,
+        messages: session.messages.map((message) => message.id !== messageId ? message : { ...message, subagents: applySubagentEvent(message.subagents, event) }),
+      }));
+      return;
+    }
     if (event.type === "task_state") {
       setSessions((prev) => prev.map((session) => session.id !== sessionId ? session : {
         ...session,
@@ -775,6 +783,7 @@ export function ChatWorkspace() {
         activityStatus: undefined,
         interrupted: true,
         activityFeed: message.activityFeed?.map((item) => item.status === "running" ? { ...item, status: "error" as const } : item),
+        ...(message.subagents ? { subagents: settleSubagentRuns(message.subagents, true) } : {}),
       }),
     }));
   };
@@ -866,7 +875,7 @@ export function ChatWorkspace() {
       setSessions((prev) =>
         prev.map((session) =>
           session.id === targetSessionId
-            ? { ...session, messages: session.messages.map((message) => message.id === assistantMsgId ? { ...message, activityStatus: undefined } : message) }
+            ? { ...session, messages: session.messages.map((message) => message.id === assistantMsgId ? { ...message, activityStatus: undefined, ...(message.subagents ? { subagents: settleSubagentRuns(message.subagents, false) } : {}) } : message) }
             : session
         )
       );
@@ -936,7 +945,7 @@ export function ChatWorkspace() {
       setIsWaitingForResponse(false);
       setSessions((prev) => prev.map((item) => item.id !== targetSessionId ? item : {
         ...item,
-        messages: item.messages.map((message) => message.id === assistantMsgId ? { ...message, activityStatus: undefined } : message),
+        messages: item.messages.map((message) => message.id === assistantMsgId ? { ...message, activityStatus: undefined, ...(message.subagents ? { subagents: settleSubagentRuns(message.subagents, false) } : {}) } : message),
       }));
       await streamTextIntoMessage(targetSessionId, assistantMsgId, fullResponse);
       if (settings.autoSpeak) void speakText(fullResponse, settings).catch(() => {});

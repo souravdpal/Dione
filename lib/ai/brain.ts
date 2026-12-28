@@ -34,6 +34,7 @@ import type { VisionSearchSession } from "./vision/types";
 import type { ChatSearchResults, ChatStreamEvent, SkillGuiArtifact } from "@/interface/chat";
 import { inputDirectory, isUploadedFileId, type UploadedInputFile } from "@/lib/files/user-input";
 import { fetchProviderWithRetry } from "./provider-retry";
+import { DELEGATE_SUBAGENTS_TOOL, parseDelegation, runSubagents, type AgentToolSchema, type SubagentRole } from "./agents/orchestrator";
 
 type ChatMessage = {
   role: "system" | "user" | "assistant" | "tool";
@@ -323,6 +324,10 @@ function labelTool(toolName: string, args: Record<string, unknown>, skillTarget?
   if (toolName === "run_pc_command") return "Running on your PC";
   if (toolName === "search_other_mode_context") return "Checking the relevant earlier context";
   if (toolName === "recall_all_modes") return "Recalling across your modes";
+  if (toolName === "delegate_subagents") {
+    const count = Array.isArray(args.tasks) ? args.tasks.length : 0;
+    return count ? `Coordinating ${count} ${count === 1 ? "subagent" : "subagents"}` : "Coordinating subagents";
+  }
   return "Working through the next step";
 }
 
@@ -1028,6 +1033,28 @@ export async function generateAIResponse(input: {
   const maxTokens = setting.maxTokens ?? 2048;
   const systemPrompt = isRp ? "" : setting.systemPrompt ?? "";
   if (!apiKey.trim()) throw new Error(isRp ? "Add an RP API key in RP settings before starting a roleplay." : "Add your API key in Settings before chatting.");
+  const fallbackModel = isRp ? "" : (setting.fallbackModel ?? "").trim();
+  let activeModel = model;
+  // Backoff happens inside callModelWithCooldown; once the primary model is still
+  // rate limited or unavailable after it, the rest of the turn uses the fallback.
+  const requestModel = async (payload: Record<string, unknown>, signal?: AbortSignal) => {
+    const onRetry = (delayMs: number, attempt: number) => {
+      const seconds = Math.max(1, Math.ceil(delayMs / 1000));
+      input.onEvent?.({ type: "status", message: `The model provider is rate limiting Dione. Waiting ${seconds}s before retry ${attempt}…` });
+    };
+    const attempt = (modelName: string) => callModelWithCooldown(
+      () => callModel(baseUrl, apiKey, { ...payload, model: modelName }, signal, onRetry),
+      (message) => input.onEvent?.({ type: "status", message }),
+    );
+    try {
+      return await attempt(activeModel);
+    } catch (error) {
+      if (signal?.aborted || !fallbackModel || fallbackModel === activeModel || !isTransientModelError(error)) throw error;
+      input.onEvent?.({ type: "status", message: `${activeModel} is still unavailable, so Dione is continuing with ${fallbackModel}…` });
+      activeModel = fallbackModel;
+      return attempt(activeModel);
+    }
+  };
 
   const modes = ["rp", "coding", "agentic", "live", "chess"] as const;
   if (!modes.includes(input.mode as (typeof modes)[number])) throw new Error("Choose a valid chat mode.");
@@ -1446,6 +1473,7 @@ export async function generateAIResponse(input: {
     `In every chat mode, keep image search in service of the conversation: write a natural reply first and add visuals only when useful or requested. ${automaticImageGalleryShown ? `A gallery is already attached in chat; continue your normal reply about ${automaticImageSubject || imageSearchSubject} without searching again, and never ask if the user wants to see them.` : "If you choose to add images, call the image-search tool and keep talking naturally as if the photos are already right there—never announce the search or ask 'Would you like to see them?'."} For casual conversation, choose a small two-image square medium presentation with <hina-gallery layout='row' ratio='1:1' size='medium' limit='2' captions='below' />. Use a different layout or larger set only when the user asks for browsing, comparison, wallpapers, or another specific visual format. The tag is a presentation choice; never create HTML/JSX cards or raw image markup for Dione Vision results.`,
     "Gallery controls: use layout (hero, row, grid, carousel, masonry), size (compact, medium, large), ratio (16:9, 16:10, 4:3, 1:1, 3:4, 4:5, 9:16), or shape (landscape, wide, square, portrait, tall), columns (1-4), limit (1-24), captions (below, overlay, none), and optional title. Example: <hina-gallery layout='grid' shape='portrait' size='large' columns='3' limit='9' captions='below' title='Portraits' />. Explicit tag settings are authoritative: do not replace them based on prose, subject, orientation, or result count.",
     "Gallery tag controls: a self-closing <hina-gallery> tag directly sets layout (hero, row, grid, carousel, masonry), size (compact, medium, large), ratio (16:9, 16:10, 4:3, 1:1, 3:4, 4:5, 9:16) or shape (landscape, wide, square, portrait, tall), columns (1-4), limit (1-24), captions (below, overlay, none), and optional title. Example: <hina-gallery layout='grid' shape='portrait' size='large' columns='3' limit='9' captions='below' title='Portraits' />. Explicit tag settings must be rendered as written; never replace them using subject or prose heuristics.",
+    mode === "coding" || mode === "agentic" || mode === "live" ? "Subagents: for multi-part research, comparisons, or code investigations with independent parts, call delegate_subagents once with 2-4 focused tasks (add a critic or verifier when correctness matters). Skip it for simple questions, casual chat, and single lookups. You still write the final answer and make any edits yourself." : "",
     "If web_search returns an error, explain the actual error briefly and do not invent a technical explanation or tell the user to search manually unless they ask for alternatives.",
     mode === "rp" ? "Do not interrupt a roleplay scene with general web research unless the user asks. The image-gallery rule still applies when the user pauses the scene to talk about a real person or visual subject." : "Use web_search when current information, verification, or sources would help. Cite returned URLs accurately.",
     memories ? `Background facts from this mode (use naturally; do not announce their source):\n${memories}` : "",
@@ -1518,6 +1546,72 @@ export async function generateAIResponse(input: {
         : Boolean(visualIntent) && functionName !== "show_interactive";
     }),
   ];
+  const canDelegate = mode === "coding" || mode === "agentic" || mode === "live";
+  if (canDelegate) tools.push(DELEGATE_SUBAGENTS_TOOL);
+  const readOnlyWorkspaceTools = [
+    skillToolName("manage-files", "workspace_overview"),
+    skillToolName("manage-files", "list_files"),
+    skillToolName("manage-files", "workspace_status"),
+    skillToolName("manage-files", "diff_file"),
+    skillToolName("manage-files", "inspect_code_slice"),
+    "list_pc_files",
+    "read_pc_file",
+    "search_pc_files",
+  ];
+  const readOnlyWebTools = [skillToolName("web", "search_text"), skillToolName("web", "fetch_site")];
+  const subagentToolNames: Record<SubagentRole, string[]> = {
+    researcher: ["web_search", ...readOnlyWebTools, skillToolName("web", "search_news"), "search_past_conversations", "search_long_term_memory"],
+    coder: readOnlyWorkspaceTools,
+    verifier: [...readOnlyWorkspaceTools, ...readOnlyWebTools],
+    critic: [],
+  };
+  const runDelegation = async (toolCall: ToolCall, args: Record<string, unknown>) => {
+    const parsed = parseDelegation(args, `agent-${toolCall.id}`.slice(0, 60));
+    if ("error" in parsed) return JSON.stringify({ ok: false, error: parsed.error });
+    const recentTurns = promptHistory.slice(-5, -1)
+      .map((message) => `${message.role}: ${message.content.replace(/\s+/g, " ").slice(0, 500)}`)
+      .join("\n");
+    const results = await runSubagents(parsed.tasks, {
+      context: `${recentTurns ? `Recent conversation:\n${recentTurns}\n\n` : ""}Current user request: ${input.query}`,
+      signal: input.signal,
+      onEvent: emitEvent,
+      toolsFor: (role) => (tools as AgentToolSchema[]).filter((tool) => subagentToolNames[role].includes(tool.function.name)),
+      callModel: async ({ messages: agentMessages, tools: agentTools, maxTokens: agentMaxTokens }, signal) => {
+        const response = await requestModel({
+          temperature: 0.2,
+          max_tokens: Math.min(agentMaxTokens, Math.max(maxTokens, 800)),
+          messages: agentMessages,
+          ...(agentTools?.length ? { tools: agentTools, tool_choice: "auto" } : {}),
+        }, signal);
+        const message = response.choices[0]?.message;
+        if (!message) throw new Error("The model returned no message for this subagent.");
+        return { content: message.content, tool_calls: message.tool_calls };
+      },
+      runTool: async (call, signal, onProgress) => {
+        const callArgs = safeJson(call.function.arguments);
+        const skillTarget = resolveSkillToolTarget(call.function.name, skillToolTargets);
+        // Subagents only read the web; image searches would attach galleries to the reply.
+        const safeCall: ToolCall = call.function.name === "web_search"
+          ? { ...call, function: { ...call.function, arguments: JSON.stringify({ query: String(callArgs.query ?? "").slice(0, 300), kind: "web" }) } }
+          : call;
+        onProgress(labelTool(call.function.name, callArgs, skillTarget));
+        // Only approval prompts reach the chat; subagent cards, terminals, and search panels stay private.
+        const permissionOnly = (event: ChatStreamEvent) => {
+          if (event.type === "permission_request" || (event.type === "skill_artifact" && event.artifact.kind === "permission_request")) emitEvent(event);
+        };
+        return runModelTool(userId, conversationId, mode, safeCall, input.query, permissionOnly, setting.playerStoragePath ?? "", sessionFileReferences, skillTarget, {
+          history: promptHistory,
+          rpCharacterId: "",
+          previousSession: previousVisionSession,
+        }, setting, signal);
+      },
+    });
+    return JSON.stringify({
+      ok: results.some((result) => result.status === "done"),
+      results,
+      instruction: "Write the final answer yourself from these results. Use only URLs listed in sources, as [Title](exact_url). Resolve or briefly mention any issues the critic or verifier raised. Do not mention subagents unless the user asks how you worked.",
+    });
+  };
   const maxToolRounds = Math.max(8, Math.min(24, Math.round(setting.maxToolRounds ?? 16)));
   const maxToolCalls = maxToolRounds * 3;
   let previousFailureKey = "";
@@ -1528,8 +1622,7 @@ export async function generateAIResponse(input: {
   for (let round = 0; round < maxToolRounds; round++) {
     if (input.signal?.aborted) break;
     input.onEvent?.({ type: "status", message: round === 0 ? "Dione is lining up the next move…" : "Dione is connecting the new result…" });
-    const result = await callModelWithCooldown(() => callModel(baseUrl, apiKey, {
-      model,
+    const result = await requestModel({
       temperature,
       max_tokens: maxTokens,
       messages,
@@ -1545,10 +1638,7 @@ export async function generateAIResponse(input: {
             : round === 0 && /\b(?:github|repo|repository|fork|pull\s*request|pr\b|commit|branch)\b|github\.com\//i.test(input.query) && skillToolTargets.has(skillToolName("github", "github_list_repos"))
               ? { type: "function", function: { name: skillToolName("github", "github_list_repos") } }
               : "auto",
-    }, input.signal, (delayMs, attempt) => {
-      const seconds = Math.max(1, Math.ceil(delayMs / 1000));
-      input.onEvent?.({ type: "status", message: `The model provider is rate limiting Dione. Waiting ${seconds}s before retry ${attempt}…` });
-    }), (message) => input.onEvent?.({ type: "status", message }));
+    }, input.signal);
     const answer = result.choices[0]?.message;
     if (!answer) break;
     if (!answer.tool_calls?.length) {
@@ -1632,6 +1722,8 @@ export async function generateAIResponse(input: {
               ok: false,
               error: "CRITIQUE — You called task_done before actually answering the user in chat. Do NOT only summarize what you did ('Read and explained...'). Check your tool results, verify you directly answered the user's question with the real details/contents/explanation, and write that full response to the user now (without calling task_done).",
             })
+        : allowed && toolCall.function.name === "delegate_subagents"
+        ? await runDelegation(toolCall, args)
         : allowed
         ? await runModelTool(userId, conversationId, mode, toolCall, input.query, emitEvent, setting.playerStoragePath ?? "", sessionFileReferences, skillTarget, {
             history: promptHistory,

@@ -39,6 +39,7 @@ export function loadChatMessages(userId: number, conversationId: string, context
       ...(searches.length ? { searches } : {}),
       ...(skillArtifacts?.length ? { skillArtifacts } : {}),
       ...(message.meta?.activityFeed?.length ? { activityFeed: message.meta.activityFeed } : {}),
+      ...(message.meta?.subagents?.length ? { subagents: message.meta.subagents } : {}),
       ...(message.meta?.interrupted ? { interrupted: true } : {}),
     };
   });

@@ -27,7 +27,9 @@ Keep the request and response contract consistent across every step. A correct s
 3. `components/chat/ai.ts` sends chat requests and parses Server-Sent Events (SSE) whose `data:` field contains a JSON event. Its event type comes from `interface/chat.ts`.
 4. `app/api/chat/route.ts` validates the request, authenticates, scopes conversation access to the user, persists the incoming message, and hands normal turns to `lib/ai/brain.ts`. The same route also handles chess actions.
 5. `lib/ai/brain.ts` loads user settings and scoped context, builds system and mode instructions, optionally asks `lib/ai/decision.ts` to choose capabilities, calls the configured chat-completions endpoint, executes tools, and continues the model/tool loop.
-6. Server events include task state, status/progress, tool start/result, vision action, permission request, skill artifact, done, and error. `ChatWorkspace` and components such as `ActivityCard`, `MessageBubble`, `SkillArtifacts`, `VisionGallery`, and `PermissionCard` render the results.
+6. Server events include task state, status/progress, tool start/result, vision action, permission request, skill artifact, message saved (the persisted row id for edit/branch), subagent plan/start/progress/done/error, done, and error. `ChatWorkspace` and components such as `ActivityCard`, `AgentPlanCard`, `MessageBubble`, `SkillArtifacts`, `VisionGallery`, and `PermissionCard` render the results.
+7. The route mirrors each reply's tool steps, web results, and subagent runs into `chat_messages.meta_json` (`lib/ai/message-meta.ts`), including interrupted replies, so a reload shows the same state. `lib/ai/chat-history.ts` rebuilds browser messages for `GET /api/chat` and `POST /api/chat/branch`. Edit and regenerate delete by message row id (`/api/chat/truncate` with `fromMessageId`); "Branch & Send" copies earlier messages into a new conversation.
+8. In coding, agentic, and live modes the model can call `delegate_subagents`. `lib/ai/agents/orchestrator.ts` runs researcher, coder, and verifier subagents in parallel (bounded steps, timeouts, read-only tool allowlists set in `brain.ts`), then any critic over their JSON results. When the primary model stays rate limited after backoff, the turn continues on the `fallbackModel` setting.
 
 When debugging a turn, inspect the boundary in order: browser request and selected conversation → route validation/auth → loaded settings/history → capability plan/tool call → provider response/tool result → emitted stream events → client parser and UI. Provider retry behavior is in `lib/ai/provider-retry.ts`; public chat error translation is in `app/api/chat/route.ts`.
 
@@ -95,6 +97,7 @@ Useful file groups:
 | Browser chat and settings | `components/chat/` |
 | Shared browser/server contracts | `interface/` |
 | Chat orchestration, search, decision, retries | `lib/ai/brain.ts`, `lib/ai/search.ts`, `lib/ai/decision.ts`, `lib/ai/provider-retry.ts` |
+| Subagents and per-message chat state | `lib/ai/agents/`, `lib/ai/message-meta.ts`, `lib/ai/chat-history.ts` |
 | Vision pipeline | `lib/ai/vision/` |
 | Authentication and persistence | `lib/auth/`, `lib/db.ts`, `lib/setting/settings.ts`, `lib/ai/memory.ts` |
 | Skills and bridge protocol | `skills/`, `lib/ai/skills/index.ts` |

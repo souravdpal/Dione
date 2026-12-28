@@ -30,6 +30,23 @@ export interface Message {
   hideInChessRoom?: boolean;
   /** The reply stopped before it finished (user stop, provider error, or lost connection). */
   interrupted?: boolean;
+  subagents?: ChatSubagentRun[];
+}
+
+export type ChatSubagentRole = "researcher" | "coder" | "verifier" | "critic";
+export type ChatSubagentStatus = "pending" | "running" | "done" | "error";
+
+/** One delegated subagent task; the list doubles as the reply's task plan. */
+export interface ChatSubagentRun {
+  id: string;
+  role: ChatSubagentRole;
+  goal: string;
+  status: ChatSubagentStatus;
+  progress?: string[];
+  summary?: string;
+  error?: string;
+  startedAt?: number;
+  elapsedMs?: number;
 }
 
 /**
@@ -40,6 +57,7 @@ export interface ChatMessageMeta {
   activityFeed?: ChatActivityFeedItem[];
   /** Web (not image) search results shown with the reply; image galleries live in the vision store. */
   webSearches?: ChatSearchResults[];
+  subagents?: ChatSubagentRun[];
   interrupted?: boolean;
 }
 
@@ -229,6 +247,11 @@ export type ChatStreamEvent =
   | { type: "permission_request"; id: string; title: string; action: string; commandOrPath: string; risk: "low" | "medium" | "high"; scope: "once" | "session" }
   | { type: "skill_artifact"; artifact: SkillGuiArtifact }
   | { type: "message_saved"; role: "user" | "assistant"; dbId: number }
+  | { type: "subagent_plan"; runs: Array<{ id: string; role: ChatSubagentRole; goal: string }> }
+  | { type: "subagent_start"; id: string; role: ChatSubagentRole; goal: string }
+  | { type: "subagent_progress"; id: string; message: string }
+  | { type: "subagent_done"; id: string; summary: string; elapsedMs: number }
+  | { type: "subagent_error"; id: string; error: string; elapsedMs: number }
   | { type: "done"; response: string }
   | { type: "error"; error: string };
 
