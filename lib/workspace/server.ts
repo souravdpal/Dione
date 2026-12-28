@@ -3,6 +3,7 @@ import { lstat, mkdir, readFile, readdir, realpath, rename, stat, unlink, writeF
 import path from "node:path";
 import { skillOutputDirectory } from "@/lib/files/user-output";
 import { runSkillFunction, type WorkspaceShellOptions } from "@/lib/ai/skills";
+import type { WorkspaceProcess } from "@/interface/workspace";
 
 export const WORKSPACE_DIRS = ["input_copies", "project", "exports", "logs", ".pylib", "meta", "uploads"] as const;
 export const generatedProjectDirs = new Set(["node_modules", ".next", ".git", ".turbo", "dist", "build", "out", "coverage", ".cache", ".venv", "venv", "__pycache__"]);
@@ -197,7 +198,16 @@ export async function clearReviewBase(root: string, relative: string) {
 
 export const newShellLogName = () => `cmd_${Date.now()}${String(randomInt(1_000_000)).padStart(6, "0")}.log`;
 
-export type ShellRunResult = { ok: boolean; error?: string; exitCode: number | null; output: string; durationMs?: number };
+export type ShellRunResult = {
+  ok: boolean;
+  error?: string;
+  exitCode: number | null;
+  output: string;
+  durationMs?: number;
+  /** Still running in the background after run_shell returned. */
+  running?: boolean;
+  urls?: string[];
+};
 
 /** Runs a command through manage-files run_shell, which applies the Docker or Bubblewrap sandbox and its limits. */
 export async function runWorkspaceShell(userId: number, sessionId: string, command: string, options: {
@@ -213,10 +223,45 @@ export async function runWorkspaceShell(userId: number, sessionId: string, comma
     const error = typeof result.error === "string" ? result.error : typeof parsed.error === "string" ? parsed.error : undefined;
     const exitCode = typeof result.exit_code === "number" ? result.exit_code : null;
     const output = typeof result.output === "string" ? result.output : typeof result.stdout_preview === "string" ? result.stdout_preview : "";
-    return { ok: !error && parsed.ok !== false, ...(error ? { error } : {}), exitCode, output, ...(typeof result.duration_ms === "number" ? { durationMs: result.duration_ms } : {}) };
+    const urls = Array.isArray(result.servers) ? result.servers.map((server) => (server as { url?: unknown })?.url).filter((url): url is string => typeof url === "string") : [];
+    return {
+      ok: !error && parsed.ok !== false, ...(error ? { error } : {}), exitCode, output,
+      ...(typeof result.duration_ms === "number" ? { durationMs: result.duration_ms } : {}),
+      ...(result.background === true && result.running === true ? { running: true } : {}),
+      ...(urls.length ? { urls } : {}),
+    };
   } catch {
     return { ok: false, error: "The workspace returned an unreadable response.", exitCode: null, output: "" };
   }
+}
+
+async function runProcessFunction(userId: number, sessionId: string, name: "list_processes" | "stop_process", args: Record<string, unknown>) {
+  const raw = await runSkillFunction("coding", "manage-files", name, args, undefined, "", userId, [], sessionId);
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    return (parsed.result && typeof parsed.result === "object" ? parsed.result : parsed) as Record<string, unknown>;
+  } catch {
+    return { ok: false, error: "The workspace returned an unreadable response." };
+  }
+}
+
+export async function listWorkspaceProcesses(userId: number, sessionId: string): Promise<WorkspaceProcess[]> {
+  const result = await runProcessFunction(userId, sessionId, "list_processes", {});
+  return Array.isArray(result.processes) ? result.processes.flatMap((item) => {
+    const entry = item as Record<string, unknown>;
+    if (typeof entry.log !== "string" || typeof entry.command !== "string") return [];
+    return [{
+      log: entry.log, command: entry.command, cwd: typeof entry.cwd === "string" ? entry.cwd : "",
+      ...(entry.gui === true ? { gui: true } : {}), ...(entry.server === true ? { server: true } : {}),
+      ...(typeof entry.startedAt === "string" ? { startedAt: entry.startedAt } : {}),
+      ...(Array.isArray(entry.urls) ? { urls: entry.urls.filter((url): url is string => typeof url === "string") } : {}),
+    }];
+  }) : [];
+}
+
+export async function stopWorkspaceProcess(userId: number, sessionId: string, logName: string) {
+  const result = await runProcessFunction(userId, sessionId, "stop_process", { log_name: logName });
+  return { ok: result.ok === true, ...(typeof result.error === "string" ? { error: result.error } : {}) };
 }
 
 /** Reads and removes the log a `system` run left in .runtime/. */

@@ -8,6 +8,7 @@ import { unifiedDiff } from "@/lib/diff";
 import { runSkillFunction } from "@/lib/ai/skills";
 import { canManageHostGithub } from "@/lib/github-identity";
 import { dioneBranchName } from "@/lib/git-guard";
+import { redactSecrets } from "@/lib/workspace/command-safety";
 import { clearReviewBase, ensureSafeDirectories, generatedProjectDirs, safeFilePath, safeRelative, within, workspaceRoot } from "@/lib/workspace/server";
 
 const workspaceContainerName = (root: string) => `hina-workspace-${createHash("sha256").update(root).digest("hex").slice(0, 20)}`;
@@ -44,7 +45,7 @@ export async function GET(request: Request) {
     if (!within(path.join(root, "logs"), target)) return NextResponse.json({ error: "Invalid log path." }, { status: 400 });
     const safeFile = await safeFilePath(path.join(root, "logs"), target);
     if (!safeFile || safeFile.info.size > 4_000_000) return NextResponse.json({ error: "Log not found or too large." }, { status: 404 });
-    return NextResponse.json({ path: logPath, content: await readFile(safeFile.path, "utf8") }, { headers: { "Cache-Control": "private, no-store" } });
+    return NextResponse.json({ path: logPath, content: redactSecrets(await readFile(safeFile.path, "utf8")) }, { headers: { "Cache-Control": "private, no-store" } });
   }
   if (logsOnly) {
     const logsDirectory = path.join(root, "logs");
@@ -70,16 +71,21 @@ export async function GET(request: Request) {
         const header = bodyStart >= 0 ? content.slice(0, bodyStart).split("\n") : [];
         const actor = header.find((line) => line.startsWith("actor="))?.slice(6);
         const cwd = header.find((line) => line.startsWith("cwd="))?.slice(4) ?? "";
+        const exitCode = exitCodeRaw && /^-?\d+$/.test(exitCodeRaw) ? Number(exitCodeRaw) : null;
+        // A running command shows its latest output so its progress is visible without expanding it.
+        const shown = exitCode === null ? output.length > 4000 ? `…${output.slice(-4000)}` : output : output.length > 500 ? `${output.slice(0, 500)}…` : output;
         return {
           path: entry.name,
           actor: actor === "user" ? "user" as const : "dione" as const,
           cwd,
-          command: (lines[0] ?? "").replace(/^\$\s?/, ""),
-          exitCode: exitCodeRaw && /^-?\d+$/.test(exitCodeRaw) ? Number(exitCodeRaw) : null,
+          command: redactSecrets((lines[0] ?? "").replace(/^\$\s?/, "")),
+          exitCode,
           durationMs: durationRaw && /^\d+$/.test(durationRaw) ? Number(durationRaw) : null,
-          output: output.length > 500 ? `${output.slice(0, 500)}…` : output || "(no output)",
-          truncated: output.length > 500,
+          output: redactSecrets(shown) || (exitCode === null ? "" : "(no output)"),
+          truncated: shown.length < output.length,
           updatedAt: info?.mtime.toISOString() ?? new Date().toISOString(),
+          ...(header.includes("background=1") ? { background: true } : {}),
+          ...(header.includes("gui=1") ? { gui: true } : {}),
         };
       });
     const recentLogs = (await Promise.all(logEntries)).filter((item): item is NonNullable<typeof item> => Boolean(item))

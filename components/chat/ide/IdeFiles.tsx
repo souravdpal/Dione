@@ -2,10 +2,11 @@
 
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, Check, ChevronDown, ChevronRight, File, FilePlus, Folder, FolderOpen, FolderPlus, RefreshCw, Save, Search, Undo2, X } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, ChevronRight, File, FilePlus, Folder, FolderOpen, FolderPlus, Play, RefreshCw, Save, Search, Undo2, X } from "lucide-react";
 import type { WorkspaceFileResponse, WorkspaceFileStatus, WorkspaceTreeEntry, WorkspaceTreeResponse } from "@/interface/workspace";
 import type { CodeEditorHandle } from "./CodeEditor";
 import { fuzzyFilter } from "./fuzzy";
+import { runPlan, type RunPlan } from "@/lib/workspace/run-plan";
 
 const CodeEditor = dynamic(() => import("./CodeEditor"), { ssr: false, loading: () => <p className="p-4 text-xs text-zinc-500">Loading editor…</p> });
 
@@ -42,12 +43,14 @@ async function postJson(url: string, body: unknown) {
   return { response, data };
 }
 
-export function IdeFiles({ conversationId, active, wide, onRequestWide, openRequest }: {
+export function IdeFiles({ conversationId, active, wide, onRequestWide, openRequest, onRun }: {
   conversationId: string;
   active: boolean;
   wide: boolean;
   onRequestWide: () => void;
   openRequest?: IdeOpenRequest | null;
+  /** Starts the active file in the Terminal (or Preview for HTML). */
+  onRun?: (plan: Exclude<RunPlan, { kind: "none" }>) => void;
 }) {
   const [tree, setTree] = useState<WorkspaceTreeResponse | null>(null);
   const [treeError, setTreeError] = useState("");
@@ -160,7 +163,7 @@ export function IdeFiles({ conversationId, active, wide, onRequestWide, openRequ
 
   const save = useCallback(async (path: string, overwrite = false) => {
     const tab = tabsRef.current.find((item) => item.path === path);
-    if (!tab || tab.kind !== "text" || tab.saving) return;
+    if (!tab || tab.kind !== "text" || tab.saving) return false;
     updateTab(path, { saving: true, notice: undefined });
     const content = tab.content;
     const { response, data } = await postJson("/api/workspace/files", {
@@ -169,11 +172,22 @@ export function IdeFiles({ conversationId, active, wide, onRequestWide, openRequ
       // With no Dione hunks pending, the user's own saved text becomes the new baseline.
       ...(tab.base === null ? { base: content } : {}),
     });
-    if (response.status === 409 && data.conflict) { updateTab(path, { saving: false, conflictSha: (data.sha256 as string | null) ?? null }); return; }
-    if (!response.ok) { updateTab(path, { saving: false, notice: String(data.error ?? "Save failed") }); return; }
+    if (response.status === 409 && data.conflict) { updateTab(path, { saving: false, conflictSha: (data.sha256 as string | null) ?? null }); return false; }
+    if (!response.ok) { updateTab(path, { saving: false, notice: String(data.error ?? "Save failed") }); return false; }
     updateTab(path, { saving: false, savedContent: content, sha256: (data.sha256 as string) ?? tab.sha256, conflictSha: undefined });
     void loadTree(false);
+    return true;
   }, [conversationId, loadTree, updateTab]);
+
+  const runFile = useCallback(async (path: string) => {
+    const tab = tabsRef.current.find((item) => item.path === path);
+    if (!onRun || !tab || tab.kind !== "text") return;
+    const content = tab.content;
+    if (content !== tab.savedContent && !(await save(path))) return;
+    const plan = runPlan(path, content);
+    if (plan.kind === "none") { updateTab(path, { notice: plan.reason }); return; }
+    onRun(plan);
+  }, [onRun, save, updateTab]);
 
   const persistReview = useCallback(async (path: string, base: string, content: string) => {
     const tab = tabsRef.current.find((item) => item.path === path);
@@ -206,11 +220,16 @@ export function IdeFiles({ conversationId, active, wide, onRequestWide, openRequ
       if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "p") {
         event.preventDefault();
         setQuickOpen({ query: "", index: 0 });
+      } else if (activeTextPath && (event.key === "F5" || ((event.ctrlKey || event.metaKey) && event.key === "Enter"))) {
+        // Capture phase, so the editor never sees Ctrl+Enter as "insert blank line".
+        event.preventDefault();
+        event.stopPropagation();
+        void runFile(activeTextPath);
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [active]);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [active, activeTextPath, runFile]);
 
   const statuses = useMemo(() => gitStatuses ?? tree?.statuses ?? {}, [gitStatuses, tree]);
   const dirStatus = useMemo(() => {
@@ -318,6 +337,7 @@ export function IdeFiles({ conversationId, active, wide, onRequestWide, openRequ
         <button type="button" onClick={() => handles.current.get(activeTab.path)?.acceptAll()} className="flex items-center gap-1 rounded-md bg-emerald-700/70 px-2 py-0.5 font-medium text-emerald-50 hover:bg-emerald-600"><Check className="h-3 w-3" />Accept file</button>
         <button type="button" onClick={() => handles.current.get(activeTab.path)?.rejectAll()} className="flex items-center gap-1 rounded-md bg-rose-800/70 px-2 py-0.5 font-medium text-rose-50 hover:bg-rose-700"><Undo2 className="h-3 w-3" />Reject file</button>
       </>}
+      {activeTab.kind === "text" && onRun && <button type="button" disabled={activeTab.saving} onClick={() => void runFile(activeTab.path)} title="Save and run (F5 or Ctrl/⌘+Enter)" className="flex items-center gap-1 rounded-md bg-emerald-700/70 px-2 py-0.5 font-medium text-emerald-50 hover:bg-emerald-600 disabled:opacity-40"><Play className="h-3 w-3" />Run</button>}
       {activeTab.kind === "text" && <button type="button" disabled={activeTab.saving || activeTab.content === activeTab.savedContent} onClick={() => void save(activeTab.path)} title="Save (Ctrl/⌘+S)" className="flex items-center gap-1 rounded-md border border-white/10 px-2 py-0.5 text-zinc-300 hover:bg-white/[0.06] disabled:opacity-40"><Save className="h-3 w-3" />{activeTab.saving ? "Saving…" : "Save"}</button>}
     </div>}
     {activeTab?.conflictSha !== undefined && <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">

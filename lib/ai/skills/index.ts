@@ -341,13 +341,26 @@ export async function loadModeSkill(_mode: Exclude<SkillMode, "all">, skillId: s
 }
 
 /** Set by the workspace terminal; run_shell validates each value again. */
-export type WorkspaceShellOptions = { cwd?: string; logName?: string; actor?: "user" | "system" };
+export type WorkspaceShellOptions = {
+  cwd?: string;
+  logName?: string;
+  actor?: "user" | "system";
+  background?: boolean;
+  /** Opens windows on the host desktop. Callers must allow it only for the host PC owner. */
+  gui?: boolean;
+};
+
+const DESKTOP_ENV_KEYS = ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] as const;
 
 function shellEnv(options: WorkspaceShellOptions): Record<string, string> {
+  const desktop: Record<string, string> = {};
+  if (options.gui) for (const key of DESKTOP_ENV_KEYS) if (process.env[key]) desktop[key] = process.env[key]!;
   return {
     ...(options.cwd ? { HINA_SHELL_CWD: options.cwd } : {}),
     ...(options.logName && /^cmd_\d{10,25}\.log$/.test(options.logName) ? { HINA_SHELL_LOG_NAME: options.logName } : {}),
     ...(options.actor ? { HINA_SHELL_ACTOR: options.actor } : {}),
+    ...(options.background ? { HINA_SHELL_BACKGROUND: "1" } : {}),
+    ...(options.gui ? { HINA_SHELL_GUI: "1", ...desktop } : {}),
   };
 }
 

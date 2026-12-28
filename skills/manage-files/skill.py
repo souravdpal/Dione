@@ -918,7 +918,8 @@ def _cgroup_limit_prefix(env: dict[str, str]) -> list[str]:
     systemd_run = shutil.which("systemd-run")
     if not systemd_run or not env.get("XDG_RUNTIME_DIR"):
         return []
-    prefix = [systemd_run, "--user", "--scope", "--quiet", "--collect",
+    # Without --expand-environment=no (systemd 254+), systemd-run rewrites $VAR in the command itself.
+    prefix = [systemd_run, "--user", "--scope", "--quiet", "--collect", "--expand-environment=no",
               "-p", f"MemoryMax={_SANDBOX_MEMORY_MAX}", "-p", "MemorySwapMax=0", "-p", f"TasksMax={_SANDBOX_TASKS_MAX}", "--"]
     try:
         probe = subprocess.run([*prefix, "/bin/true"], env=env, capture_output=True, timeout=4)
@@ -926,11 +927,330 @@ def _cgroup_limit_prefix(env: dict[str, str]) -> list[str]:
     except (OSError, subprocess.SubprocessError):
         return []
 
+
+# Background runs: servers, games, watchers, and desktop (GUI) programs keep running after
+# run_shell returns. Each one is recorded under meta/processes/, which sandboxed commands can
+# only read, so a workspace command cannot point Stop at an arbitrary host process.
+_PROCESS_LOG_RE = re.compile(r"^cmd_\d{10,25}\.log$")
+_BACKGROUND_LOG_LIMIT = 4_000_000
+_SERVER_COMMAND = re.compile(
+    r"\b(?:npm|pnpm|yarn|bun)\s+run\s+(?:dev|start|preview|serve)\b|"
+    r"\b(?:npx\s+)?next\s+(?:dev|start)\b|\b(?:npx\s+)?vite(?!\s+build)(?:\s+preview)?\b|"
+    r"\buvicorn\s+[\w.]+|\bflask\s+run\b|\bmanage\.py\s+runserver\b|"
+    r"\bhttp-server\b|\bpython(?:3(?:\.\d+)?)?\s+-m\s+http\.server\b",
+    re.IGNORECASE,
+)
+
+
+def _process_dir(root: Path) -> Path:
+    directory = root / "meta" / "processes"
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def _host_start_time(pid: int) -> str:
+    """Field 22 of /proc/<pid>/stat; it changes when a pid is reused."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        return stat[stat.rindex(")") + 2:].split()[19]
+    except (OSError, ValueError, IndexError):
+        return ""
+
+
+def _background_wrapper(log_inside: str, command: str, pgid_file: str = "") -> str:
+    """Runs the command, keeps the log under the per-command cap without stopping the program, and records its exit."""
+    log = shlex.quote(log_inside)
+    lines = [f"echo $$ > {shlex.quote(pgid_file)}"] if pgid_file else []
+    lines += [
+        "hina_start=$(date +%s%3N)",
+        f"/bin/bash --noprofile --norc -c {shlex.quote(command)} < /dev/null 2>&1 | {{ stdbuf -o0 head -c {_BACKGROUND_LOG_LIMIT} 2>/dev/null || cat; cat > /dev/null; }} >> {log}",
+        "hina_code=${PIPESTATUS[0]}",
+        f"printf '\\n[HINA_RESULT] exit_code=%s duration_ms=%s\\n' \"$hina_code\" \"$(( $(date +%s%3N) - hina_start ))\" >> {log}",
+    ]
+    return "\n".join(lines)
+
+
+def _gui_bwrap_args() -> list[str]:
+    """Display, GPU, and audio sockets for a desktop program, mounted after the private /tmp."""
+    args = ["--dev-bind-try", "/dev/dri", "/dev/dri"]
+    display = re.fullmatch(r"(?:unix)?:(\d+)(?:\.\d+)?", os.environ.get("DISPLAY", "").strip())
+    if display and Path(f"/tmp/.X11-unix/X{display.group(1)}").exists():
+        socket = f"/tmp/.X11-unix/X{display.group(1)}"
+        args += ["--dir", "/tmp/.X11-unix", "--bind", socket, socket, "--setenv", "DISPLAY", f":{display.group(1)}"]
+        xauthority = os.environ.get("XAUTHORITY", "")
+        if xauthority and Path(xauthority).is_file():
+            args += ["--ro-bind", xauthority, "/tmp/.Xauthority", "--setenv", "XAUTHORITY", "/tmp/.Xauthority"]
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    if runtime and Path(runtime).is_dir():
+        args += ["--dir", "/tmp/xdg-runtime", "--setenv", "XDG_RUNTIME_DIR", "/tmp/xdg-runtime"]
+        wayland = os.environ.get("WAYLAND_DISPLAY", "").strip()
+        if wayland and "/" not in wayland and Path(runtime, wayland).exists():
+            args += ["--bind", str(Path(runtime, wayland)), f"/tmp/xdg-runtime/{wayland}", "--setenv", "WAYLAND_DISPLAY", wayland]
+        for audio in ("pulse/native", "pipewire-0"):
+            if Path(runtime, audio).exists():
+                args += ["--bind", str(Path(runtime, audio)), f"/tmp/xdg-runtime/{audio}"]
+    return args
+
+
+def _log_result(log_path: Path) -> tuple[int, float] | None:
+    try:
+        with log_path.open("rb") as handle:
+            handle.seek(max(0, log_path.stat().st_size - 400))
+            tail = handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    match = re.search(r"\[HINA_RESULT\] exit_code=(-?\d+) duration_ms=([\d.]+)", tail)
+    return (int(match.group(1)), float(match.group(2))) if match else None
+
+
+def _log_body(log_path: Path, limit: int = 3000) -> str:
+    try:
+        with log_path.open("rb") as handle:
+            size = log_path.stat().st_size
+            head = handle.read(2000).decode("utf-8", errors="replace")
+            start = head.find("\n\n") + 2 if "\n\n" in head else 0
+            handle.seek(max(start, size - limit * 2))
+            body = handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    body = re.sub(r"\n?\[HINA_RESULT\][^\n]*\n?", "\n", body).strip()
+    return _redact_sensitive(body[-limit:])
+
+
+def _finish_log(log_path: Path, exit_code: int, started_at: float, note: str = "") -> None:
+    if _log_result(log_path):
+        return
+    try:
+        with log_path.open("a", encoding="utf-8") as log_file:
+            log_file.write(f"\n{note}\n" if note else "\n")
+            log_file.write(f"[HINA_RESULT] exit_code={exit_code} duration_ms={round((time.time() - started_at) * 1000)}\n")
+    except OSError:
+        pass
+
+
+def _read_process(path: Path) -> dict | None:
+    try:
+        entry = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(entry, dict) or not _PROCESS_LOG_RE.match(str(entry.get("log", ""))) or entry.get("backend") not in {"docker", "host"}:
+        return None
+    return entry
+
+
+def _docker_pgid(root: Path, entry: dict, wait: bool = False) -> int:
+    """The container-side process group; it lives in .runtime/ until the launch records it, so it only ever targets the container."""
+    if int(entry.get("pgid") or 0) > 1:
+        return int(entry["pgid"])
+    marker = root / ".runtime" / f"{entry['log']}.pgid"
+    for _ in range(20 if wait else 1):
+        try:
+            value = marker.read_text(encoding="utf-8").strip()
+            if value.isdigit():
+                return int(value)
+        except OSError:
+            pass
+        if wait:
+            time.sleep(0.1)
+    return 0
+
+
+def _process_alive(entry: dict, root: Path) -> bool:
+    if entry["backend"] == "host":
+        pid = int(entry.get("pid") or 0)
+        return pid > 1 and bool(entry.get("starttime")) and _host_start_time(pid) == entry["starttime"]
+    docker = shutil.which("docker")
+    pgid = _docker_pgid(root, entry)
+    if pgid <= 1:
+        # Still launching: the container has not reported its process group yet.
+        return time.time() - float(entry.get("startedEpoch") or 0) < 20
+    if not docker:
+        return False
+    try:
+        return _docker_command(docker, "exec", str(entry.get("container", "")), "/bin/bash", "-c", f"kill -0 -- -{pgid}", timeout=5).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _signal_process(entry: dict, sig: signal.Signals, root: Path) -> None:
+    if entry["backend"] == "host":
+        pid = int(entry.get("pid") or 0)
+        if pid > 1 and _host_start_time(pid) == entry.get("starttime"):
+            try:
+                os.killpg(pid, sig)
+            except (ProcessLookupError, PermissionError):
+                pass
+        return
+    docker = shutil.which("docker")
+    pgid = _docker_pgid(root, entry, wait=True)
+    if docker and pgid > 1:
+        try:
+            _docker_command(docker, "exec", str(entry.get("container", "")), "/bin/bash", "-c", f"kill -{int(sig)} -- -{pgid}", timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def _host_server_urls(text: str) -> list[dict[str, int | str]]:
+    """Only ports the program printed: other services on this computer must not be reported as its server."""
+    import socket as socket_module
+    urls: list[dict[str, int | str]] = []
+    for port in sorted({int(match.group(1)) for match in re.finditer(r"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::\]|[\d.]+):(\d{2,5})", text)}):
+        if not 1 <= port <= 65535:
+            continue
+        try:
+            with socket_module.create_connection(("127.0.0.1", port), timeout=0.5):
+                urls.append({"container_port": port, "host_port": port, "url": f"http://127.0.0.1:{port}"})
+        except OSError:
+            continue
+    return urls
+
+
+def _docker_server_urls(docker: str, container_name: str, text: str) -> tuple[list[dict[str, int | str]], list[int]]:
+    reported = {int(match.group(1)) for match in re.finditer(r"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|[\d.]+):(\d{1,5})", text) if 1 <= int(match.group(1)) <= 65535}
+    candidates = sorted(set(_WORKSPACE_SERVER_PORTS) | reported)
+    probe = "for p in " + " ".join(str(port) for port in candidates) + "; do (echo >/dev/tcp/127.0.0.1/$p) >/dev/null 2>&1 && echo $p; done; true"
+    try:
+        checked = _docker_command(docker, "exec", container_name, "/bin/bash", "-c", probe, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return [], []
+    open_ports = [int(line) for line in checked.stdout.splitlines() if line.strip().isdigit()]
+    urls: list[dict[str, int | str]] = []
+    for container_port in open_ports:
+        host_port = _published_host_port(docker, container_name, container_port)
+        if host_port:
+            urls.append({"container_port": container_port, "host_port": host_port, "url": f"http://127.0.0.1:{host_port}"})
+    return urls, open_ports
+
+
+def _launch_background(
+    *, root: Path, log_path: Path, log_name: str, header: str, command_args: list[str], env: dict[str, str],
+    use_docker: bool, docker: str | None, container_name: str, safe_command: str, cwd: str, gui: bool, server: bool, show_card: bool,
+) -> dict:
+    started_at = time.time()
+    log_path.write_text(header + "\n", encoding="utf-8")
+    entry: dict = {"log": log_name, "command": safe_command[:400], "cwd": cwd, "gui": gui, "server": server,
+                   "startedAt": _now_iso(), "startedEpoch": started_at, "backend": "docker" if use_docker else "host"}
+    registry = _process_dir(root) / f"{log_name}.json"
+    try:
+        if use_docker and docker:
+            entry["container"] = container_name
+            # Recorded before launch so a cancelled request can still find and stop the program.
+            registry.write_text(json.dumps(entry), encoding="utf-8")
+            launched = subprocess.run(command_args, cwd=str(root), env=env, capture_output=True, text=True, timeout=20)
+            if launched.returncode != 0:
+                registry.unlink(missing_ok=True)
+                _finish_log(log_path, 127, started_at, _redact_sensitive((launched.stderr or launched.stdout).strip()[-2000:]))
+                return {"ok": False, "error": "The workspace could not start the background command.", "log_path": f"logs/{log_name}"}
+            pgid = _docker_pgid(root, entry, wait=True)
+            entry["pgid"] = pgid
+            root.joinpath(".runtime", f"{log_name}.pgid").unlink(missing_ok=True)
+        else:
+            with log_path.open("a", encoding="utf-8") as host_output:
+                process = subprocess.Popen(command_args, cwd=str(root), env=env, stdin=subprocess.DEVNULL, stdout=host_output, stderr=host_output,
+                                           start_new_session=True, preexec_fn=_limit_child_resources)
+            entry.update({"pid": process.pid, "starttime": _host_start_time(process.pid)})
+    except (OSError, subprocess.SubprocessError) as exc:
+        registry.unlink(missing_ok=True)
+        _finish_log(log_path, 127, started_at, f"Could not run the workspace command: {exc}")
+        return {"ok": False, "error": f"Could not run the workspace command: {exc}", "log_path": f"logs/{log_name}"}
+    registry.write_text(json.dumps(entry), encoding="utf-8")
+
+    progress("Running in the background" + (" · the window opens on your desktop" if gui else "") + " · output streams to the Terminal tab")
+    servers: list[dict[str, int | str]] = []
+    open_ports: list[int] = []
+    deadline = time.time() + (15 if server else 4)
+    while time.time() < deadline:
+        if _log_result(log_path):
+            break
+        if server:
+            output_so_far = _log_body(log_path, 20000)
+            if use_docker and docker:
+                servers, open_ports = _docker_server_urls(docker, container_name, output_so_far)
+            else:
+                servers = _host_server_urls(output_so_far)
+            if servers or open_ports:
+                break
+        time.sleep(0.5)
+    result = _log_result(log_path)
+    output = _log_body(log_path)
+    if result:
+        registry.unlink(missing_ok=True)
+        exit_code, duration_ms = result
+        if show_card:
+            terminal_card(safe_command[:400], exit_code, duration_ms, output, log_path=f"logs/{log_name}")
+        return {"ok": exit_code == 0, "background": True, "running": False, "exit_code": exit_code, "duration_ms": duration_ms,
+                "command": safe_command[:400], "output": output, "log_path": f"logs/{log_name}", "gui": gui,
+                "sandbox": "docker" if use_docker else "bubblewrap", "servers": []}
+    if not _process_alive(entry, root):
+        registry.unlink(missing_ok=True)
+        _finish_log(log_path, -1, started_at, "The process ended without reporting an exit code.")
+        return {"ok": False, "background": True, "running": False, "exit_code": -1, "command": safe_command[:400], "output": output, "log_path": f"logs/{log_name}"}
+    message = f"Still running in the background (log logs/{log_name}). The user sees its live output in the Terminal tab and can stop it there; call stop_process(\"{log_name}\") to stop it, list_processes() to see what is running."
+    if gui:
+        message += " Its window was opened on the user's desktop."
+    if servers:
+        message += " Server available from your browser: " + ", ".join(str(item["url"]) for item in servers)
+    elif server:
+        message += (f" It listens on port(s) {', '.join(map(str, open_ports))}, but no host port mapping was found." if open_ports else " No listening port was verified yet; check the log before reporting a URL.") + " Do not guess localhost ports."
+    if servers:
+        entry["urls"] = [item["url"] for item in servers]
+        registry.write_text(json.dumps(entry), encoding="utf-8")
+    return {"ok": True, "background": True, "running": True, "command": safe_command[:400], "output": output, "message": message,
+            "log_path": f"logs/{log_name}", "gui": gui, "sandbox": "docker" if use_docker else "bubblewrap", "servers": servers}
+
+
+def list_processes() -> dict:
+    """List this chat's background processes (servers, games, GUI programs) that are still running."""
+    root = _workspace_root()
+    running = []
+    for path in sorted(_process_dir(root).glob("cmd_*.log.json")):
+        entry = _read_process(path)
+        if not entry:
+            path.unlink(missing_ok=True)
+            continue
+        log_path = root / "logs" / entry["log"]
+        if _log_result(log_path):
+            path.unlink(missing_ok=True)
+            continue
+        if not _process_alive(entry, root):
+            _finish_log(log_path, -1, float(entry.get("startedEpoch") or time.time()), "The process ended without reporting an exit code.")
+            path.unlink(missing_ok=True)
+            continue
+        running.append({key: entry.get(key) for key in ("log", "command", "cwd", "gui", "server", "startedAt", "urls", "backend") if entry.get(key) is not None})
+    return {"ok": True, "processes": running}
+
+
+def stop_process(log_name: str) -> dict:
+    """Stop a background process started by run_shell, identified by its log file name (cmd_….log)."""
+    name = Path(str(log_name or "")).name
+    if not _PROCESS_LOG_RE.match(name):
+        return {"ok": False, "error": "Pass the log name of a background run, like cmd_1700000000000123456.log."}
+    root = _workspace_root()
+    registry = _process_dir(root) / f"{name}.json"
+    entry = _read_process(registry) if registry.exists() else None
+    if not entry:
+        return {"ok": False, "error": "No running background process uses that log."}
+    log_path = root / "logs" / name
+    if _process_alive(entry, root):
+        _signal_process(entry, signal.SIGTERM, root)
+        for _ in range(30):
+            if not _process_alive(entry, root):
+                break
+            time.sleep(0.1)
+        if _process_alive(entry, root):
+            _signal_process(entry, signal.SIGKILL, root)
+    _finish_log(log_path, 143, float(entry.get("startedEpoch") or time.time()), "^C stopped")
+    registry.unlink(missing_ok=True)
+    return {"ok": True, "stopped": name, "command": entry.get("command", "")}
+
+
 def run_shell(
     command: str,
     timeout_seconds: int = 180,
     max_output_chars: int = 4000,
     show_card: bool = True,
+    background: bool = False,
+    gui: bool = False,
 ) -> dict:
     """Execute a Linux shell command in this chat's isolated persistent workspace.
 
@@ -943,9 +1263,19 @@ def run_shell(
     - Targeted inspection: `sed -n '1,60p' app.py`, `grep -rn "def " src/`, `wc -l *.py`
     - Running & debugging Python: `python3 main.py` or `pytest -q`
     Full redacted output is saved under logs/ while the model receives a compact preview.
+
+    background=True starts long-running programs (servers, games, watchers) and returns after
+    a few seconds of output; dev-server commands start in the background automatically.
+    gui=True opens a desktop program's window on the user's screen (implies background);
+    it runs only after the desktop owner approves it.
     """
     if not command or not command.strip():
         return {"error": "command cannot be empty."}
+    gui_allowed = os.environ.get("HINA_SHELL_GUI", "").strip() == "1"
+    if gui and not gui_allowed:
+        return {"ok": False, "error": "Desktop (GUI) runs need approval from the owner of this computer; the command was not run."}
+    gui = gui_allowed
+    background = bool(background) or gui or os.environ.get("HINA_SHELL_BACKGROUND", "").strip() == "1"
 
     root = _workspace_root()
     _sync_uploads(root)
@@ -980,7 +1310,8 @@ def run_shell(
         except json.JSONDecodeError:
             host_paths = []
     docker = shutil.which("docker")
-    use_docker = bool(docker and not host_paths and _docker_workspace_available())
+    # Desktop programs need the host display, so they always use the local sandbox.
+    use_docker = bool(docker and not host_paths and not gui and _docker_workspace_available())
     if use_docker:
         image_ready, image_error = _ensure_docker_workspace_image(docker, network_policy == "allow")
         if not image_ready:
@@ -997,29 +1328,27 @@ def run_shell(
         return {"error": "No isolated workspace runtime is available. Install Docker or Bubblewrap (bwrap); the command was not run."}
 
     requested_command = command
-    server_start_requested = bool(re.search(
-        r"\b(?:npm|pnpm|yarn|bun)\s+run\s+(?:dev|start|preview|serve)\b|"
-        r"\b(?:npx\s+)?next\s+(?:dev|start)\b|\b(?:npx\s+)?vite(?:\s+preview)?\b|"
-        r"\buvicorn\s+[\w.]+|\bflask\s+run\b|\bmanage\.py\s+runserver\b|"
-        r"\bhttp-server\b|\bpython(?:3(?:\.\d+)?)?\s+-m\s+http\.server\b",
-        requested_command,
-        re.IGNORECASE,
-    ))
-    auto_detached_server = use_docker and server_start_requested
-    server_log_path = ""
-    if auto_detached_server:
-        server_log_path = f"/workspace/.runtime/server_{time.time_ns()}.log"
-        server_command_body = re.sub(r"(?<![&>])&\s*$", "", requested_command.strip()).rstrip()
-        command = f"nohup /bin/bash --noprofile --norc -lc {shlex.quote(server_command_body)} > {shlex.quote(server_log_path)} 2>&1 < /dev/null & echo HINA_SERVER_PID=$!"
-        progress("Starting the development server in the background so Dione can return its browser link")
-
-    command_args: list[str]
+    server_start_requested = bool(_SERVER_COMMAND.search(requested_command))
+    background = background or server_start_requested
     runtime_dir = root / ".runtime"
     runtime_dir.mkdir(mode=0o700, exist_ok=True)
+    log_name = terminal_log_name or f"cmd_{time.time_ns()}.log"
+    # System checks (Problems tab, git status) stay out of the shared terminal history.
+    log_dir_name = ".runtime" if actor == "system" else "logs"
+    log_path = root / log_dir_name / log_name
+    if background:
+        progress("Starting in the background" + (" with desktop access" if gui else ""))
+        command = _background_wrapper(
+            f"/workspace/{log_dir_name}/{log_name}",
+            re.sub(r"(?<![&>])&\s*$", "", requested_command.strip()).rstrip(),
+            f"/workspace/.runtime/{log_name}.pgid" if use_docker else "",
+        )
+
+    command_args: list[str]
     remote_pid_marker: Path | None = None
     if use_docker:
         command_args = [
-            docker, "exec", "--workdir", container_workdir,
+            docker, "exec", *(["--detach"] if background else []), "--workdir", container_workdir,
             "--env", "HOME=/workspace", "--env", "TMPDIR=/tmp",
             "--env", "PYTHONPATH=/workspace/.pylib", "--env", "PYTHONUNBUFFERED=1",
         ]
@@ -1028,11 +1357,13 @@ def run_shell(
                 value = os.environ.get(key)
                 if value:
                     command_args.extend(["--env", f"{key}={value}"])
-        log_name = terminal_log_name or f"cmd_{time.time_ns()}.log"
-        remote_pid_marker = runtime_dir / f"{log_name}.pid"
-        container_marker = f"/workspace/.runtime/{log_name}.pid"
-        wrapped_command = f"echo $$ > {shlex.quote(container_marker)}; exec /bin/bash --noprofile --norc -c {shlex.quote(command)}"
-        command_args.extend([container_name, "/bin/bash", "-lc", wrapped_command])
+        if background:
+            command_args.extend([container_name, "setsid", "/bin/bash", "--noprofile", "--norc", "-c", command])
+        else:
+            remote_pid_marker = runtime_dir / f"{log_name}.pid"
+            container_marker = f"/workspace/.runtime/{log_name}.pid"
+            wrapped_command = f"echo $$ > {shlex.quote(container_marker)}; exec /bin/bash --noprofile --norc -c {shlex.quote(command)}"
+            command_args.extend([container_name, "/bin/bash", "-lc", wrapped_command])
         progress("Running the command in this chat's Docker workspace")
     else:
         command_args = [
@@ -1090,6 +1421,10 @@ def run_shell(
                 value = os.environ.get(key)
                 if value:
                     command_args.extend(["--setenv", key, value])
+        if gui:
+            command_args.extend(_gui_bwrap_args())
+        if background:
+            command_args.remove("--die-with-parent")
         command_args.extend(["--", "/bin/bash", "--noprofile", "--norc", "-c", command])
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": os.environ.get("LANG", "C.UTF-8")}
     if not use_docker:
@@ -1101,10 +1436,18 @@ def run_shell(
 
     start = time.perf_counter()
     safe_command = _redact_sensitive(requested_command)
-    if not use_docker:
-        log_name = terminal_log_name or f"cmd_{time.time_ns()}.log"
-    # System checks (Problems tab, git status) stay out of the shared terminal history.
-    log_path = (runtime_dir if actor == "system" else root / "logs") / log_name
+    header = f"$ {safe_command[:400]}\nexit_code=running\nduration_ms=0\n"
+    if actor:
+        header += f"actor={actor}\n"
+    if shell_cwd:
+        header += f"cwd={shell_cwd}\n"
+    if background:
+        header += "background=1\n" + ("gui=1\n" if gui else "")
+        return _launch_background(
+            root=root, log_path=log_path, log_name=log_name, header=header, command_args=command_args, env=env,
+            use_docker=use_docker, docker=docker, container_name=container_name, safe_command=safe_command,
+            cwd=shell_cwd, gui=gui, server=server_start_requested, show_card=show_card,
+        )
     captured: list[str] = []
     output_state = {"chars": 0, "lines": 0, "log_chars": 0, "log_truncated": False}
     max_capture_chars = 1_000_000
@@ -1130,11 +1473,6 @@ def run_shell(
         raise SystemExit(128 + signum)
 
     try:
-        header = f"$ {safe_command[:400]}\nexit_code=running\nduration_ms=0\n"
-        if actor:
-            header += f"actor={actor}\n"
-        if shell_cwd:
-            header += f"cwd={shell_cwd}\n"
         log_path.write_text(header + "\n", encoding="utf-8")
         process = subprocess.Popen(command_args, cwd=str(root), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
                                    preexec_fn=None if use_docker else _limit_child_resources)
@@ -1217,57 +1555,6 @@ def run_shell(
         combined += f"\n\n{diagnostic}"
         with log_path.open("a", encoding="utf-8") as log_file:
             log_file.write(f"\n{diagnostic}\n")
-    server_urls: list[dict[str, int | str]] = []
-    server_startup_error = ""
-    server_command = use_docker and exit_code == 0 and server_start_requested
-    if server_command and docker and container_name:
-        reported_ports = {
-            int(match.group(1))
-            for match in re.finditer(r"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|[\d.]+):(\d{1,5})", combined)
-            if 1 <= int(match.group(1)) <= 65535
-        }
-        candidate_ports = sorted(set(_WORKSPACE_SERVER_PORTS) | reported_ports)
-        probe = "for p in " + " ".join(str(port) for port in candidate_ports) + "; do (echo >/dev/tcp/127.0.0.1/$p) >/dev/null 2>&1 && echo $p; done"
-        open_ports: list[int] = []
-        for second in range(12):
-            checked = _docker_command(docker, "exec", container_name, "/bin/bash", "-lc", probe, timeout=5)
-            if checked.returncode == 0:
-                try:
-                    open_ports = [int(line) for line in checked.stdout.splitlines() if line.strip().isdigit()]
-                except ValueError:
-                    open_ports = []
-            if open_ports:
-                break
-            if second in {3, 7}:
-                progress("Waiting for the development server to open its port")
-            time.sleep(1)
-        for container_port in open_ports:
-            host_port = _published_host_port(docker, container_name, container_port)
-            if host_port:
-                server_urls.append({"container_port": container_port, "host_port": host_port, "url": f"http://127.0.0.1:{host_port}"})
-        if server_urls:
-            server_message = "Workspace server available from your browser: " + ", ".join(str(server["url"]) for server in server_urls)
-            server_message += "\nThe server is running in Docker; open the localhost URL on this computer."
-            if server_log_path:
-                startup_log = _docker_command(docker, "exec", container_name, "/bin/bash", "-lc", f"tail -n 20 {shlex.quote(server_log_path)}", timeout=5)
-                if startup_log.stdout.strip():
-                    server_message += "\n\nServer startup output:\n" + startup_log.stdout.strip()[-3000:]
-            combined += "\n\n" + server_message
-            with log_path.open("a", encoding="utf-8") as log_file:
-                log_file.write(f"\n{server_message}\n")
-        else:
-            if open_ports:
-                server_startup_error = f"Server listens inside Docker on port(s) {', '.join(map(str, open_ports))}, but Docker did not provide a host port mapping. No browser URL is verified."
-            else:
-                server_startup_error = "No listening development-server port was verified inside Docker. Check the startup log before reporting a URL."
-            server_message = server_startup_error + " Do not guess localhost ports or suggest a fallback port."
-            if server_log_path:
-                startup_log = _docker_command(docker, "exec", container_name, "/bin/bash", "-lc", f"tail -n 30 {shlex.quote(server_log_path)}", timeout=5)
-                if startup_log.stdout.strip():
-                    server_message += "\n\nServer startup output:\n" + startup_log.stdout.strip()[-3000:]
-            combined += "\n\n" + server_message
-            with log_path.open("a", encoding="utf-8") as log_file:
-                log_file.write(f"\n{server_message}\n")
     stderr_preview = _redact_sensitive(stderr_raw)
     if len(stderr_preview) > 4000:
         stderr_preview = stderr_preview[:2000] + "\n... stderr truncated ...\n" + stderr_preview[-1900:]
@@ -1308,8 +1595,7 @@ def run_shell(
         terminal_card(safe_command[:400], exit_code, duration_ms, stdout_preview, stderr_preview=stderr_preview, truncated=truncated, total_lines=total_lines, log_path=f"logs/{log_name}", changed_files=changed_files)
 
     return {
-        "ok": exit_code == 0 and not server_startup_error,
-        **({"error": server_startup_error} if server_startup_error else {}),
+        "ok": exit_code == 0,
         "exit_code": exit_code,
         "duration_ms": duration_ms,
         "truncated": truncated,
@@ -1324,7 +1610,6 @@ def run_shell(
         "output": combined_trimmed,
         "sandbox": "docker" if use_docker else "bubblewrap",
         "workspace": "/workspace",
-        "servers": server_urls,
     }
 
 

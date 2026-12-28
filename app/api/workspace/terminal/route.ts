@@ -5,8 +5,9 @@ import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth/session";
 import { getSettings } from "@/lib/setting/settings";
 import { gitSafetyViolation } from "@/lib/git-guard";
+import { isHostPcOwner } from "@/lib/pc-bridge";
 import { destructiveCommandReason, isNetworkCommand, redactSecrets } from "@/lib/workspace/command-safety";
-import { newShellLogName, runWorkspaceShell, safeDirectory, safeFilePath, workspaceRoot } from "@/lib/workspace/server";
+import { newShellLogName, runWorkspaceShell, safeDirectory, safeFilePath, stopWorkspaceProcess, workspaceRoot } from "@/lib/workspace/server";
 import type { WorkspaceTerminalEvent } from "@/interface/workspace";
 
 const MAX_STREAM_CHARS = 2_000_000;
@@ -55,6 +56,9 @@ export async function POST(request: Request) {
 
   const violation = gitSafetyViolation(command, "user");
   if (violation) return NextResponse.json({ error: violation, blocked: true }, { status: 403 });
+  const gui = input.gui === true;
+  if (gui && !isHostPcOwner(user.id)) return NextResponse.json({ error: "Desktop windows open only for the owner of this computer (HINA_PC_OWNER_USER_ID). Run it without a window, or ask the owner to enable it.", blocked: true }, { status: 403 });
+  const background = gui || input.background === true;
   const settings = await getSettings(user.id);
   const policy = settings.ok ? settings.sandboxNetworkPolicy ?? "allow" : "off";
   const network = isNetworkCommand(command);
@@ -120,19 +124,33 @@ export async function POST(request: Request) {
 
       let finished = false;
       const run = runWorkspaceShell(user.id, input.conversationId as string, command, {
-        shell: { cwd, logName, actor: "user" }, networkPolicy: network && policy === "ask" ? "allow" : policy, timeoutSeconds: 300, signal: abort.signal,
+        shell: { cwd, logName, actor: "user", background, gui }, networkPolicy: network && policy === "ask" ? "allow" : policy, timeoutSeconds: 300, signal: abort.signal,
       }).finally(() => { finished = true; });
       try {
         while (!finished) {
           await pump().catch(() => undefined);
           await sleep(150);
         }
+        const launched = await run;
+        if (launched.running) {
+          // Leaving the stream only stops following the log; the program keeps running until stopped from the processes bar.
+          send({ type: "background", logName, ...(gui ? { gui: true } : {}), ...(launched.urls?.length ? { urls: launched.urls } : {}) });
+          while (!result && !abort.signal.aborted && open_) {
+            await pump().catch(() => undefined);
+            if (!result) await sleep(250);
+          }
+          if (abort.signal.aborted || !result) return;
+        }
         await pump().catch(() => undefined);
         emit(decoder.end(), true);
-        const outcome = await run;
-        const stopped = abort.signal.aborted;
+        const outcome = launched;
+        const stopped = abort.signal.aborted && !launched.running;
         if (stopped) {
           const safe = await safeFilePath(logs, logPath);
+          // Cancelled while a background program was still starting: it already left this request's process tree.
+          if (safe && /\nbackground=1\n/.test((await readFile(safe.path, "utf8").catch(() => "")).slice(0, 1000))) {
+            await stopWorkspaceProcess(user.id, input.conversationId as string, logName);
+          }
           if (safe && !(await readFile(safe.path, "utf8").catch(() => "")).includes("[HINA_RESULT]")) {
             await appendFile(safe.path, "\n^C\n[HINA_RESULT] exit_code=130 duration_ms=0\n").catch(() => undefined);
           }

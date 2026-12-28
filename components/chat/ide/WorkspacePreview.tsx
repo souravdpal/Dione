@@ -60,11 +60,17 @@ async function buildDocument(conversationId: string, entry: string) {
   return { html: `<!doctype html>\n${parsed.documentElement.outerHTML}`, missing };
 }
 
-export function WorkspacePreview({ conversationId, active }: { conversationId: string; active: boolean }) {
+export function WorkspacePreview({ conversationId, active, entryRequest }: { conversationId: string; active: boolean; entryRequest?: { path: string; nonce: number } | null }) {
   const [htmlFiles, setHtmlFiles] = useState<string[]>([]);
   const [entry, setEntry] = useState("");
   const [url, setUrl] = useState("");
   const [mode, setMode] = useState<"file" | "url">("file");
+  const [handledEntryRequest, setHandledEntryRequest] = useState(0);
+  if (entryRequest && entryRequest.nonce !== handledEntryRequest) {
+    setHandledEntryRequest(entryRequest.nonce);
+    setEntry(entryRequest.path);
+    setMode("file");
+  }
   const [artifact, setArtifact] = useState<SkillGuiArtifact | null>(null);
   const [missing, setMissing] = useState<string[]>([]);
   const [error, setError] = useState("");

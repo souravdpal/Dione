@@ -36,6 +36,8 @@ export type WorkspaceTerminalEvent =
   | { type: "start"; logName: string; cwd: string }
   | { type: "output"; text: string }
   | { type: "exit"; code: number | null; durationMs?: number; stopped?: boolean }
+  /** The command keeps running after the request; output keeps streaming until it exits or the client disconnects. */
+  | { type: "background"; logName: string; gui?: boolean; urls?: string[] }
   | { type: "cd"; cwd: string }
   | { type: "error"; error: string };
 
@@ -46,9 +48,32 @@ export interface WorkspaceLogEntry {
   command: string;
   exitCode: number | null;
   durationMs: number | null;
+  /** The start of the output, or its end while the command is still running. */
   output: string;
   truncated: boolean;
   updatedAt: string;
+  background?: boolean;
+  gui?: boolean;
+}
+
+/** A background run (server, game, desktop program) that is still running; `log` is its logs/ file name. */
+export interface WorkspaceProcess {
+  log: string;
+  command: string;
+  cwd: string;
+  gui?: boolean;
+  server?: boolean;
+  startedAt?: string;
+  urls?: string[];
+}
+
+/** Asks the Terminal tab to run a command, for example from the editor's Run button. */
+export interface WorkspaceRunRequest {
+  id: number;
+  command: string;
+  cwd: string;
+  background?: boolean;
+  gui?: boolean;
 }
 
 export interface WorkspaceDiagnostic {

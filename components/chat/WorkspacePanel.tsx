@@ -11,6 +11,8 @@ import { WorkspaceCommit } from "./WorkspaceCommit";
 import { IdeFiles, type IdeOpenRequest } from "./ide/IdeFiles";
 import { WorkspaceTerminal } from "./ide/WorkspaceTerminal";
 import { WorkspacePreview } from "./ide/WorkspacePreview";
+import type { RunPlan } from "@/lib/workspace/run-plan";
+import type { WorkspaceRunRequest } from "@/interface/workspace";
 import { ProblemsPanel } from "./ide/ProblemsPanel";
 
 type WorkspaceData = {
@@ -49,6 +51,8 @@ export function WorkspacePanel({ open, tabRequest, onClose, conversationId, netw
   const [commitNonce, setCommitNonce] = useState(0);
   const [openRequest, setOpenRequest] = useState<IdeOpenRequest | null>(null);
   const [problemCount, setProblemCount] = useState<number | null>(null);
+  const [runRequest, setRunRequest] = useState<WorkspaceRunRequest | null>(null);
+  const [previewRequest, setPreviewRequest] = useState<{ path: string; nonce: number } | null>(null);
   useEffect(() => {
     if (!open || !conversationId) return;
     let active = true;
@@ -85,6 +89,16 @@ export function WorkspacePanel({ open, tabRequest, onClose, conversationId, netw
     setWide(true);
     setOpenRequest({ path, line, column, nonce: Date.now() });
   }, [showTab]);
+  const runFromEditor = useCallback((plan: Exclude<RunPlan, { kind: "none" }>) => {
+    if (plan.kind === "preview") {
+      setPreviewRequest({ path: plan.path, nonce: Date.now() });
+      showTab("Preview");
+      return;
+    }
+    setRunRequest({ id: Date.now(), command: plan.command, cwd: plan.cwd, background: plan.background, gui: plan.gui });
+    showTab("Terminal");
+  }, [showTab]);
+  const runHandled = useCallback((id: number) => setRunRequest((current) => current?.id === id ? null : current), []);
   if (!open) return null;
   const openDiff = async (projectRelative: string) => {
     setSelectedDiff(null);
@@ -138,9 +152,9 @@ export function WorkspacePanel({ open, tabRequest, onClose, conversationId, netw
       )}
       <div className={`min-h-0 flex-1 p-3 ${fillsHeight ? "flex flex-col overflow-hidden" : "overflow-y-auto"}`}>
         {error && <div className="mb-3 flex shrink-0 gap-2 rounded-lg bg-rose-50 p-2.5 text-xs text-rose-700 dark:bg-rose-950/30 dark:text-rose-300"><AlertCircle className="h-4 w-4 shrink-0" />{error}</div>}
-        {pane("Files", "min-h-0 flex-1", <IdeFiles conversationId={conversationId} active={open && tab === "Files"} wide={wide} onRequestWide={requestWide} openRequest={openRequest} />)}
-        {pane("Terminal", "min-h-0 flex-1", <WorkspaceTerminal conversationId={conversationId} active={open && tab === "Terminal"} onAskDione={askDione} />)}
-        {pane("Preview", "min-h-0 flex-1", <WorkspacePreview conversationId={conversationId} active={open && tab === "Preview"} />)}
+        {pane("Files", "min-h-0 flex-1", <IdeFiles conversationId={conversationId} active={open && tab === "Files"} wide={wide} onRequestWide={requestWide} openRequest={openRequest} onRun={runFromEditor} />)}
+        {pane("Terminal", "min-h-0 flex-1", <WorkspaceTerminal conversationId={conversationId} active={open && tab === "Terminal"} onAskDione={askDione} runRequest={runRequest} onRunHandled={runHandled} />)}
+        {pane("Preview", "min-h-0 flex-1", <WorkspacePreview conversationId={conversationId} active={open && tab === "Preview"} entryRequest={previewRequest} />)}
         {pane("Problems", "", <ProblemsPanel conversationId={conversationId} active={open && tab === "Problems"} onOpen={openInEditor} onAskDione={askDione} onCount={setProblemCount} />)}
         {tab === "Changes" && (
           <div className="space-y-2">
