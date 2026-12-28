@@ -20,6 +20,7 @@ Call the exact tool name shown in the tool list: `skill_visual_explainer_show_ch
    - Use `skill_visual_explainer_show_html` for custom diagrams, flowcharts, architecture maps, interactive demos, calculators, tabs, buttons, sliders, and scrollable cards.
    - Runs inside an isolated `sandbox="allow-scripts"` iframe: **inline `<script>` and `<style>` ARE supported and encouraged** for real interactive buttons, sliders, tabs, hover states, and animations (network calls and cookies remain blocked).
    - Design for dark/modern UI (`background: #09090b; color: #f4f4f5;`), responsive layout, clean SVG diagrams with arrows/labels, and real working JS controls.
+   - To let a generated tool talk back, call `window.dione.send(action, payload)`; it returns a promise of `{ ok, error? }`. Actions: `ask_dione` (`{ text }`, sends a chat message), `copy_text` (`{ text }`), `open_link` (`{ url }`, https only), and `download_file` (`{ filename, content }`, `.json`, `.csv`, `.txt`, or `.md`). Every action waits for the user to click Allow in the card, so call it only from a button handler and never in a loop.
 3. **`show_interactive(tree, title="A quick question")`**:
    - Use `skill_visual_explainer_show_interactive` only when the user requests a quiz, choice, or form and Dione needs their response in the same chat turn. Never use it for decorative information cards.
 

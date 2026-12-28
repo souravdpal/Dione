@@ -1,8 +1,19 @@
 "use client";
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Check, Code2, Copy, Download, Eye, Maximize, Minimize, Monitor, Smartphone } from "lucide-react";
+import { Check, Code2, Copy, Download, Eye, Maximize, Minimize, Monitor, ShieldAlert, Smartphone } from "lucide-react";
 import type { SkillGuiArtifact } from "./types";
+import {
+  GUI_BRIDGE_RESULT,
+  GUI_BRIDGE_SEND_EVENT,
+  describeGuiBridgeRequest,
+  guiBridgeScript,
+  parseGuiBridgeMessage,
+  type GuiBridgeRequest,
+} from "@/lib/ai/gui-bridge";
+
+const BRIDGE_RATE_LIMIT = 5;
+const BRIDGE_RATE_WINDOW_MS = 10_000;
 
 function injectBridgeAndPolicy(documentHtml: string, bridgeId: string): string {
   const policy =
@@ -39,7 +50,7 @@ function injectBridgeAndPolicy(documentHtml: string, bridgeId: string): string {
 })();
 </script>`;
 
-  const headInject = `${policy}\n${baseStyles}`;
+  const headInject = `${policy}\n${baseStyles}\n${guiBridgeScript(bridgeId)}`;
   let out = documentHtml;
 
   if (/<head(?:\s[^>]*)?>/i.test(out)) {
@@ -71,12 +82,33 @@ export function HtmlArtifactPreview({ artifact }: { artifact: SkillGuiArtifact }
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
+  const [bridgeRequest, setBridgeRequest] = useState<{ request: GuiBridgeRequest; requestId: number } | null>(null);
+  const [bridgeNotice, setBridgeNotice] = useState("");
+  const bridgeTimesRef = useRef<number[]>([]);
+  const pendingBridgeRef = useRef<{ request: GuiBridgeRequest; requestId: number } | null>(null);
 
   const srcDoc = useMemo(() => injectBridgeAndPolicy(rawContent, bridgeId), [rawContent, bridgeId]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (event.source !== iframeRef.current?.contentWindow) return;
+      const request = parseGuiBridgeMessage(event.data, bridgeId);
+      if (request) {
+        const requestId = typeof (event.data as { request?: unknown }).request === "number" ? (event.data as { request: number }).request : 0;
+        const now = event.timeStamp || performance.now();
+        const recent = bridgeTimesRef.current.filter((time) => now - time < BRIDGE_RATE_WINDOW_MS);
+        bridgeTimesRef.current = [...recent, now];
+        if (recent.length >= BRIDGE_RATE_LIMIT) {
+          iframeRef.current?.contentWindow?.postMessage({ type: GUI_BRIDGE_RESULT, id: bridgeId, request: requestId, ok: false, error: "rate limited" }, "*");
+          setBridgeNotice("This visual is sending too many requests; extra ones were ignored.");
+          return;
+        }
+        const previous = pendingBridgeRef.current;
+        if (previous) iframeRef.current?.contentWindow?.postMessage({ type: GUI_BRIDGE_RESULT, id: bridgeId, request: previous.requestId, ok: false, error: "superseded" }, "*");
+        pendingBridgeRef.current = { request, requestId };
+        setBridgeRequest(pendingBridgeRef.current);
+        return;
+      }
       const data = event.data as { type?: string; id?: string; height?: number } | null;
       if (!data || data.type !== "hina-html-height" || data.id !== bridgeId) return;
       if (typeof data.height === "number" && Number.isFinite(data.height) && data.height > 40) {
@@ -111,6 +143,43 @@ export function HtmlArtifactPreview({ artifact }: { artifact: SkillGuiArtifact }
       setTimeout(() => setCopied(false), 1500);
     } catch {
       // Clipboard may be unavailable
+    }
+  };
+
+  const replyToFrame = (requestId: number, ok: boolean, error?: string) => {
+    iframeRef.current?.contentWindow?.postMessage({ type: GUI_BRIDGE_RESULT, id: bridgeId, request: requestId, ok, ...(error ? { error } : {}) }, "*");
+  };
+
+  const resolveBridgeRequest = async (allow: boolean) => {
+    const pending = pendingBridgeRef.current;
+    if (!pending) return;
+    pendingBridgeRef.current = null;
+    setBridgeRequest(null);
+    setBridgeNotice("");
+    if (!allow) {
+      replyToFrame(pending.requestId, false, "declined");
+      return;
+    }
+    const { request } = pending;
+    try {
+      if (request.action === "ask_dione") {
+        window.dispatchEvent(new CustomEvent(GUI_BRIDGE_SEND_EVENT, { detail: { text: request.text } }));
+      } else if (request.action === "copy_text") {
+        await navigator.clipboard.writeText(request.text);
+      } else if (request.action === "open_link") {
+        window.open(request.url, "_blank", "noopener,noreferrer");
+      } else {
+        const url = URL.createObjectURL(new Blob([request.content], { type: `${request.mimeType};charset=utf-8` }));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = request.filename;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+      replyToFrame(pending.requestId, true);
+    } catch {
+      replyToFrame(pending.requestId, false, "failed");
+      setBridgeNotice("That action could not run in this browser.");
     }
   };
 
@@ -239,6 +308,21 @@ export function HtmlArtifactPreview({ artifact }: { artifact: SkillGuiArtifact }
           </button>
         </div>
       </header>
+
+      {(bridgeRequest || bridgeNotice) && (
+        <div role="alertdialog" aria-label="Visual requests an action" className="flex flex-wrap items-center gap-2 border-b border-amber-400/25 bg-amber-500/[0.07] px-3 py-2 text-xs text-zinc-700 dark:text-zinc-200">
+          <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+          <span className="min-w-0 flex-1 break-words">{bridgeRequest ? describeGuiBridgeRequest(bridgeRequest.request) : bridgeNotice}</span>
+          {bridgeRequest ? (
+            <>
+              <button type="button" onClick={() => void resolveBridgeRequest(true)} className="rounded-md bg-zinc-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200">Allow</button>
+              <button type="button" onClick={() => void resolveBridgeRequest(false)} className="rounded-md px-2.5 py-1 text-[11px] font-medium text-zinc-500 hover:bg-zinc-200/60 dark:hover:bg-white/10">Dismiss</button>
+            </>
+          ) : (
+            <button type="button" onClick={() => setBridgeNotice("")} className="rounded-md px-2 py-1 text-[11px] text-zinc-500 hover:bg-zinc-200/60 dark:hover:bg-white/10">OK</button>
+          )}
+        </div>
+      )}
 
       {tab === "code" ? (
         <pre

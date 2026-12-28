@@ -23,6 +23,7 @@ import {
 import type { AuthResponse, AuthUser } from "@/interface";
 import type { ChatWorkspaceTab, UploadedChatFile } from "@/interface/chat";
 import { GALLERY_CONTROL_EVENT, type GalleryControlDetail } from "@/lib/ai/ui-control";
+import { GUI_BRIDGE_SEND_EVENT } from "@/lib/ai/gui-bridge";
 import { ai } from "./ai";
 import { ChatInput, type ComposerCommand } from "./ChatInput";
 import { ChatSidebar } from "./ChatSidebar";
@@ -810,6 +811,15 @@ export function ChatWorkspace() {
     }));
   };
 
+  const submitQueryRef = useRef<(text: string) => void>(() => undefined);
+  useEffect(() => {
+    const onGuiMessage = (event: Event) => {
+      const text = (event as CustomEvent<{ text?: unknown }>).detail?.text;
+      if (typeof text === "string" && text.trim()) submitQueryRef.current(text.trim().slice(0, 2000));
+    };
+    window.addEventListener(GUI_BRIDGE_SEND_EVENT, onGuiMessage);
+    return () => window.removeEventListener(GUI_BRIDGE_SEND_EVENT, onGuiMessage);
+  }, []);
   const submitQuery = async (rawQuery: string, overrideMode?: ChatMode, options: SubmitOptions = {}) => {
     const filesForMessage = options.files ?? attachedFiles;
     const typedQuery = rawQuery.trim();
@@ -923,6 +933,7 @@ export function ChatWorkspace() {
       }
     }
   };
+  useEffect(() => { submitQueryRef.current = (text) => void submitQuery(text, undefined, { files: [] }); });
 
   const handleRegenerateLast = async () => {
     if (isWaitingForResponse || streamingMessageId) return;

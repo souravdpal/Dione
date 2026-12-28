@@ -865,6 +865,36 @@ def reset_workspace(preserve_exports: bool = True) -> dict:
 # 2. Sandboxed Linux Terminal Inside Workspace (sed, grep, cat << 'EOF', python)
 # ---------------------------------------------------------------------------
 
+_SANDBOX_MEMORY_MAX = "4G"
+_SANDBOX_TASKS_MAX = "512"
+_SANDBOX_FILE_SIZE_MAX = 1024 * 1024 * 1024
+
+
+def _limit_child_resources() -> None:
+    """Runs in the forked child before exec: no core dumps, and no single file over 1 GiB."""
+    try:
+        import resource
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (_SANDBOX_FILE_SIZE_MAX, _SANDBOX_FILE_SIZE_MAX))
+    except (ImportError, ValueError, OSError):
+        pass
+
+
+def _cgroup_limit_prefix(env: dict[str, str]) -> list[str]:
+    """Bubblewrap has no memory or process cap, so wrap it in a transient user systemd scope when one is available."""
+    if os.environ.get("HINA_SANDBOX_CGROUP", "1").strip() == "0":
+        return []
+    systemd_run = shutil.which("systemd-run")
+    if not systemd_run or not env.get("XDG_RUNTIME_DIR"):
+        return []
+    prefix = [systemd_run, "--user", "--scope", "--quiet", "--collect",
+              "-p", f"MemoryMax={_SANDBOX_MEMORY_MAX}", "-p", "MemorySwapMax=0", "-p", f"TasksMax={_SANDBOX_TASKS_MAX}", "--"]
+    try:
+        probe = subprocess.run([*prefix, "/bin/true"], env=env, capture_output=True, timeout=4)
+        return prefix if probe.returncode == 0 else []
+    except (OSError, subprocess.SubprocessError):
+        return []
+
 def run_shell(
     command: str,
     timeout_seconds: int = 180,
@@ -1027,6 +1057,12 @@ def run_shell(
                     command_args.extend(["--setenv", key, value])
         command_args.extend(["--", "/bin/bash", "--noprofile", "--norc", "-c", command])
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": os.environ.get("LANG", "C.UTF-8")}
+    if not use_docker:
+        # systemd-run needs the session bus to reach the user manager; bwrap --clearenv keeps both out of the sandbox.
+        for key in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"):
+            if os.environ.get(key):
+                env[key] = os.environ[key]
+        command_args = [*_cgroup_limit_prefix(env), *command_args]
 
     start = time.perf_counter()
     safe_command = _redact_sensitive(requested_command)
@@ -1059,7 +1095,8 @@ def run_shell(
 
     try:
         log_path.write_text(f"$ {safe_command[:400]}\nexit_code=running\nduration_ms=0\n\n", encoding="utf-8")
-        process = subprocess.Popen(command_args, cwd=str(root), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        process = subprocess.Popen(command_args, cwd=str(root), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+                                   preexec_fn=None if use_docker else _limit_child_resources)
         signal.signal(signal.SIGTERM, handle_cancel)
 
         def capture_output() -> None:
