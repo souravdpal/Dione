@@ -340,6 +340,17 @@ export async function loadModeSkill(_mode: Exclude<SkillMode, "all">, skillId: s
   return { ...skill, instructions: markdown.slice(frontMatter?.[0].length ?? 0).trim() };
 }
 
+/** Set by the workspace terminal; run_shell validates each value again. */
+export type WorkspaceShellOptions = { cwd?: string; logName?: string; actor?: "user" | "system" };
+
+function shellEnv(options: WorkspaceShellOptions): Record<string, string> {
+  return {
+    ...(options.cwd ? { HINA_SHELL_CWD: options.cwd } : {}),
+    ...(options.logName && /^cmd_\d{10,25}\.log$/.test(options.logName) ? { HINA_SHELL_LOG_NAME: options.logName } : {}),
+    ...(options.actor ? { HINA_SHELL_ACTOR: options.actor } : {}),
+  };
+}
+
 export async function runSkillFunction(
   mode: Exclude<SkillMode, "all">,
   skillId: string,
@@ -350,7 +361,7 @@ export async function runSkillFunction(
   interactionOwnerId?: number,
   inputFiles: UploadedInputFile[] = [],
   sessionId = "",
-  sandboxSettings?: { sandboxNetworkPolicy?: "off" | "ask" | "allow"; hostReadonlyPaths?: string[]; permissionMode?: "ask" | "allow"; allowHostReadonlyPaths?: boolean; allowDestructiveReset?: boolean },
+  sandboxSettings?: { sandboxNetworkPolicy?: "off" | "ask" | "allow"; hostReadonlyPaths?: string[]; permissionMode?: "ask" | "allow"; allowHostReadonlyPaths?: boolean; allowDestructiveReset?: boolean; shell?: WorkspaceShellOptions },
   signal?: AbortSignal,
 ): Promise<string> {
   if (signal?.aborted) return JSON.stringify({ ok: false, error: "Skill cancelled." });
@@ -458,7 +469,7 @@ export async function runSkillFunction(
     } : {};
     const child = spawn(pythonExecutable, [path.join(skillsDirectory(), "bridge.py"), skill.id, functionName], {
       cwd: path.join(skillsDirectory(), skill.directory),
-      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", NODE_ENV: process.env.NODE_ENV ?? "production", PYTHONIOENCODING: "utf-8", PYTHONUNBUFFERED: "1", HINA_SKILL_ID: skill.id, ...(outputDirectory ? { HINA_OUTPUT_DIR: outputDirectory } : {}), ...(process.env.STOCKFISH_PATH ? { STOCKFISH_PATH: process.env.STOCKFISH_PATH } : {}), ...playerDesktopEnv, ...(needsPlayerRuntime && playerStoragePath ? { HINA_PLAYER_STORAGE_PATH: playerStoragePath } : {}), ...sessionEnv, ...(skill.id === "manage-files" ? { HINA_SANDBOX_NETWORK_POLICY: sandboxSettings?.sandboxNetworkPolicy ?? "allow", ...(sandboxSettings?.allowDestructiveReset ? { HINA_ALLOW_DESTRUCTIVE_RESET: "1" } : {}), ...((sandboxSettings?.permissionMode === "allow" || sandboxSettings?.allowHostReadonlyPaths) && sandboxSettings.hostReadonlyPaths?.length ? { HINA_HOST_READONLY_PATHS_JSON: JSON.stringify(sandboxSettings.hostReadonlyPaths) } : {}) } : {}), ...inputFilesEnv },
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", NODE_ENV: process.env.NODE_ENV ?? "production", PYTHONIOENCODING: "utf-8", PYTHONUNBUFFERED: "1", HINA_SKILL_ID: skill.id, ...(outputDirectory ? { HINA_OUTPUT_DIR: outputDirectory } : {}), ...(process.env.STOCKFISH_PATH ? { STOCKFISH_PATH: process.env.STOCKFISH_PATH } : {}), ...playerDesktopEnv, ...(needsPlayerRuntime && playerStoragePath ? { HINA_PLAYER_STORAGE_PATH: playerStoragePath } : {}), ...sessionEnv, ...(skill.id === "manage-files" ? { HINA_SANDBOX_NETWORK_POLICY: sandboxSettings?.sandboxNetworkPolicy ?? "allow", ...(sandboxSettings?.allowDestructiveReset ? { HINA_ALLOW_DESTRUCTIVE_RESET: "1" } : {}), ...((sandboxSettings?.permissionMode === "allow" || sandboxSettings?.allowHostReadonlyPaths) && sandboxSettings.hostReadonlyPaths?.length ? { HINA_HOST_READONLY_PATHS_JSON: JSON.stringify(sandboxSettings.hostReadonlyPaths) } : {}), ...(sandboxSettings?.shell ? shellEnv(sandboxSettings.shell) : {}) } : {}), ...inputFilesEnv },
       stdio: "pipe",
       shell: false,
       detached: process.platform !== "win32",

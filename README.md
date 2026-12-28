@@ -20,6 +20,7 @@ Conversations belong to the signed-in account. Memories are scoped by mode and, 
 
 - Chat can call built-in tools and Python skills for web search, image search, file operations, charts, media, and other tasks. Skills are discovered from `skills/`; the Skill Lab at `/skills` runs a skill function without making a model call.
 - Attach files to chats. Dione stores uploads per user and can use the `manage-files` skill to inspect, edit, and export working copies. The skill may use Docker or Bubblewrap isolation depending on the host setup.
+- In Coding mode the workspace panel opens as a mini-IDE you share with Dione: a file explorer with quick open, a CodeMirror editor where you accept or reject each of Dione's edits, a sandboxed terminal you both use (with approval for destructive commands and an "Ask Dione to fix" button on failures), a live preview, and a Problems tab with TypeScript and Python diagnostics.
 - Skills can send progress and render image, video, player, link, download, terminal, diff, chart, HTML preview, safe interactive form, and chess artifacts in chat.
 - Export chat as Markdown. The workspace also includes search, a responsive sidebar, light/dark themes, and configurable typography.
 

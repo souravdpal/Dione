@@ -1,99 +1,21 @@
-import { copyFile, lstat, mkdir, readFile, readdir, realpath, stat, unlink, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readFile, readdir, stat, unlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth/session";
-import { skillOutputDirectory } from "@/lib/files/user-output";
 import { unifiedDiff } from "@/lib/diff";
 import { runSkillFunction } from "@/lib/ai/skills";
 import { canManageHostGithub } from "@/lib/github-identity";
 import { dioneBranchName } from "@/lib/git-guard";
+import { clearReviewBase, ensureSafeDirectories, generatedProjectDirs, safeFilePath, safeRelative, within, workspaceRoot } from "@/lib/workspace/server";
 
-const safeSession = (value: string) => /^[\w-]{1,100}$/.test(value);
-const safeRelative = (value: string) => {
-  const normalized = value.replaceAll("\\", "/");
-  return Boolean(normalized && !normalized.startsWith("/") && !/^[A-Za-z]:/.test(normalized) && normalized.split("/").every((part) => part && part !== "." && part !== ".."));
-};
-const within = (root: string, target: string) => {
-  const relative = path.relative(root, target);
-  return Boolean(relative && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
-};
-const generatedProjectDirs = new Set(["node_modules", ".next", ".git", ".turbo", "dist", "build", "out", "coverage", ".cache", ".venv", "venv"]);
 const workspaceContainerName = (root: string) => `hina-workspace-${createHash("sha256").update(root).digest("hex").slice(0, 20)}`;
 function dockerStatus(root: string) {
   const docker = spawnSync("docker", ["inspect", "--format={{.State.Running}}", workspaceContainerName(root)], { encoding: "utf8", timeout: 1500 });
   if (docker.error?.message.includes("ENOENT")) return "unavailable";
   if (docker.status === 0) return docker.stdout.trim() === "true" ? "running" : "stopped";
   return "not_created";
-}
-
-async function safeFilePath(base: string, target: string) {
-  if (!within(base, target)) return null;
-  const relative = path.relative(base, target).split(path.sep);
-  let current = base;
-  try {
-    const baseInfo = await lstat(base);
-    if (!baseInfo.isDirectory() || baseInfo.isSymbolicLink()) return null;
-    for (let index = 0; index < relative.length; index++) {
-      current = path.join(current, relative[index]);
-      const info = await lstat(current);
-      if (info.isSymbolicLink()) return null;
-      if (index < relative.length - 1 && !info.isDirectory()) return null;
-      if (index === relative.length - 1 && !info.isFile()) return null;
-    }
-    const realBase = await realpath(base);
-    const realTarget = await realpath(target);
-    return within(realBase, realTarget) ? { path: realTarget, info: await stat(realTarget) } : null;
-  } catch { return null; }
-}
-
-async function ensureSafeDirectories(base: string, parent: string) {
-  if (parent !== base && !within(base, parent)) return false;
-  const relative = parent === base ? [] : path.relative(base, parent).split(path.sep);
-  let current = base;
-  try {
-    const baseInfo = await lstat(base);
-    if (!baseInfo.isDirectory() || baseInfo.isSymbolicLink()) return false;
-    for (const part of relative) {
-      current = path.join(current, part);
-      await mkdir(current, { mode: 0o700 }).catch(() => undefined);
-      const info = await lstat(current);
-      if (!info.isDirectory() || info.isSymbolicLink()) return false;
-    }
-    return true;
-  } catch { return false; }
-}
-
-async function workspaceRoot(userId: number, sessionId: string) {
-  if (!safeSession(sessionId)) return null;
-  try {
-    const output = path.resolve(skillOutputDirectory(userId, "manage-files"));
-    await mkdir(output, { recursive: true, mode: 0o700 });
-    const outputInfo = await lstat(output);
-    if (!outputInfo.isDirectory() || outputInfo.isSymbolicLink()) return null;
-    const expected = path.join(output, "sessions", sessionId);
-    if (!(await ensureSafeDirectories(output, expected))) return null;
-    const root = await realpath(expected);
-    for (const name of ["input_copies", "project", "exports", "logs", ".pylib", "meta", "uploads"]) {
-      const target = path.join(root, name);
-      const info = await lstat(target).catch(() => null);
-      if (info?.isSymbolicLink()) await unlink(target);
-      else if (info && !info.isDirectory()) return null;
-      if (!info || info.isSymbolicLink()) await mkdir(target, { mode: 0o700 });
-    }
-    const manifest = path.join(root, ".hina_manifest.json");
-    const manifestInfo = await lstat(manifest).catch(() => null);
-    if (manifestInfo?.isSymbolicLink()) await unlink(manifest);
-    else if (manifestInfo && !manifestInfo.isFile()) return null;
-    if (!manifestInfo || manifestInfo.isSymbolicLink()) await writeFile(manifest, JSON.stringify({ version: 1, files: {}, updatedAt: new Date().toISOString() }, null, 2), { mode: 0o600 });
-    const baseline = path.join(root, "meta", "baseline.json");
-    const baselineInfo = await lstat(baseline).catch(() => null);
-    if (baselineInfo?.isSymbolicLink()) await unlink(baseline);
-    else if (baselineInfo && !baselineInfo.isFile()) return null;
-    if (!baselineInfo || baselineInfo.isSymbolicLink()) await writeFile(baseline, JSON.stringify({ version: 1, directories: ["input_copies", "project", "exports", "logs", ".pylib", "meta", "uploads"], createdAt: new Date().toISOString() }, null, 2), { mode: 0o600 });
-    return root === expected ? root : null;
-  } catch { return null; }
 }
 
 export async function GET(request: Request) {
@@ -145,8 +67,13 @@ export async function GET(request: Request) {
         const bodyStart = content.indexOf("\n\n");
         const output = (bodyStart >= 0 ? content.slice(bodyStart + 2) : "").replace(/\n?\[HINA_RESULT\][\s\S]*$/, "").trim();
         const info = await stat(safe.path).catch(() => null);
+        const header = bodyStart >= 0 ? content.slice(0, bodyStart).split("\n") : [];
+        const actor = header.find((line) => line.startsWith("actor="))?.slice(6);
+        const cwd = header.find((line) => line.startsWith("cwd="))?.slice(4) ?? "";
         return {
           path: entry.name,
+          actor: actor === "user" ? "user" as const : "dione" as const,
+          cwd,
           command: (lines[0] ?? "").replace(/^\$\s?/, ""),
           exitCode: exitCodeRaw && /^-?\d+$/.test(exitCodeRaw) ? Number(exitCodeRaw) : null,
           durationMs: durationRaw && /^\d+$/.test(durationRaw) ? Number(durationRaw) : null,
@@ -281,6 +208,7 @@ export async function POST(request: Request) {
     const match = candidates.find((name) => name.startsWith(`${uploadId}--`));
     if (match) originalPath = path.join(originalBase, match);
   }
+  await clearReviewBase(root, rel);
   const safeOriginal = await safeFilePath(originalBase, originalPath);
   if (!safeOriginal) {
     await unlink(projectPath).catch(() => undefined);

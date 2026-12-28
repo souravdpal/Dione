@@ -34,6 +34,7 @@ import { getLatestVisionSearchSession, linkVisionSearchToMessage, visionResultsF
 import type { VisionSearchSession } from "./vision/types";
 import type { ChatGitWriteDetails, ChatSearchResults, ChatStreamEvent, SkillGuiArtifact } from "@/interface/chat";
 import { dioneBranchName, gitSafetyViolation } from "@/lib/git-guard";
+import { destructiveCommandReason, isNetworkCommand } from "@/lib/workspace/command-safety";
 import { unifiedDiff } from "@/lib/diff";
 import { canManageHostGithub, readGithubIdentity } from "@/lib/github-identity";
 import { inputDirectory, isUploadedFileId, type UploadedInputFile } from "@/lib/files/user-input";
@@ -1086,7 +1087,7 @@ async function runModelTool(
     if (skillTarget.skillId === "manage-files") {
       const isShell = skillTarget.functionName === "run_shell";
       const command = isShell && typeof args.command === "string" ? args.command : "";
-      const networkCommand = isShell && /(?:\b(?:curl|wget)\b|\bgit\s+(?:clone|fetch|pull|submodule\s+update)\b|\b(?:npm|npx)\b(?:\s+--?[\w=-]+)*\s+(?:install|i|ci|add|update|exec|create|init)\b|\bnpx\b|\bpnpm\b(?:\s+--?[\w=-]+)*\s+(?:install|i|add|update|dlx|create|fetch)\b|\byarn\b(?:\s+--?[\w=-]+)*\s+(?:install|add|upgrade|create|dlx)\b|\bbunx\b|\bbun\b(?:\s+--?[\w=-]+)*\s+(?:install|add|x|create)\b|\b(?:pip3?|python(?:3(?:\.\d+)?)?\s+-m\s+pip)\s+install\b|\buv\s+(?:pip\s+install|add|sync|run\s+--with)\b|\bcargo\s+(?:install|add|update)\b|\bgo\s+(?:install|get)\b|\bdotnet\s+(?:add\s+package|restore)\b)/i.test(command);
+      const networkCommand = isShell && isNetworkCommand(command);
       const hostCommand = isShell && /\/host(?:\/|\b)/.test(command);
       const destructiveReset = skillTarget.functionName === "reset_workspace" && args.preserve_exports === false;
       if (networkCommand && sandboxSettings.sandboxNetworkPolicy === "off") {
@@ -1104,8 +1105,12 @@ async function runModelTool(
         if (!allowed) return JSON.stringify({ ok: false, error: "Host folder access was denied or the approval expired." });
         approvedSettings = { ...approvedSettings, allowHostReadonlyPaths: true };
       }
-      // The session workspace is Dione's private container. User-authorized
-      // workspace commands should not need host-style destructive prompts.
+      // The user now edits and runs commands in this same workspace, so commands that delete work or touch the system wait for them.
+      const destructiveReason = isShell ? destructiveCommandReason(command) : null;
+      if (destructiveReason && sandboxSettings.permissionMode !== "allow") {
+        const allowed = await requestPermission({ userId, sessionKey: sessionId, actionKey: "workspace-destructive", action: `Run a workspace command that ${destructiveReason}`, commandOrPath: command, risk: "high", onEvent, signal, allowSession: false });
+        if (!allowed) return JSON.stringify({ ok: false, error: "The user did not approve this destructive command. Use a narrower command, or ask them first." });
+      }
       if (destructiveReset) {
         approvedSettings = { ...approvedSettings, allowDestructiveReset: true };
       }
@@ -1625,7 +1630,7 @@ export async function generateAIResponse(input: {
   ].filter(Boolean).join("\n\n");
 
   const messages: ChatMessage[] = [
-    { role: "system", content: mode === "rp" ? systemContent : systemContent + "\n\n[Execution Environment Routing]\n- Use HOST PC tools (run_pc_command, search_pc_files, list_pc_files, read_pc_file) ONLY when the user explicitly asks about their real PC, laptop, OS, running processes (ps, free, df, uname), memory/CPU/disk, desktop settings, wallpaper, installed apps, or local folders (e.g. 'my PC', 'my Downloads', 'my Pictures', 'local files'). For general image requests (like 'find Lana Del Rey pics', outfits, places, wallpapers), ALWAYS use web_search(kind=\"images\"), NEVER search_pc_files.\n- Use DOCKER WORKSPACE tools (run_shell and workspace file tools) ONLY for building, compiling, testing, or running isolated code projects and generated apps.\n- When the user asks Dione to build itself a new tool: put its interface in a visual-explainer HTML card (it can call window.dione.send for actions the user approves) and its logic in a Python or Node script inside the workspace, run with run_shell. Workspace code is sandboxed with time, memory, and output limits and cannot read .env, ~/.ssh, ~/.hina_github.json, or other host files—never try to reach them.\n- Never say tools like ps/top are missing just because they are absent inside Docker—use run_pc_command on the Host PC instead.\n- When editing or adding files for a GitHub repo, verify in Docker if needed, then ALWAYS push with github_commit_file on a dione/<task-slug> branch (pass the same branch to every commit and to github_open_pr) and call github_open_pr for manual review—do NOT stop at export_file. If the repo is not writable, call github_fork first. Never push to main/master/production from a shell." },
+    { role: "system", content: mode === "rp" ? systemContent : systemContent + "\n\n[Execution Environment Routing]\n- Use HOST PC tools (run_pc_command, search_pc_files, list_pc_files, read_pc_file) ONLY when the user explicitly asks about their real PC, laptop, OS, running processes (ps, free, df, uname), memory/CPU/disk, desktop settings, wallpaper, installed apps, or local folders (e.g. 'my PC', 'my Downloads', 'my Pictures', 'local files'). For general image requests (like 'find Lana Del Rey pics', outfits, places, wallpapers), ALWAYS use web_search(kind=\"images\"), NEVER search_pc_files.\n- Use DOCKER WORKSPACE tools (run_shell and workspace file tools) ONLY for building, compiling, testing, or running isolated code projects and generated apps.\n- The workspace panel is a shared mini-IDE: the user edits the same project files in its editor, runs commands in the same sandboxed terminal (your run_shell commands appear there too), and accepts or rejects each of your edits hunk by hunk. Re-read a file before editing it, since the user may have changed it, and never undo edits the user made. To show your work, call ui_control to open the workspace on the changes, terminal, preview, or problems tab.\n- When the user asks Dione to build itself a new tool: put its interface in a visual-explainer HTML card (it can call window.dione.send for actions the user approves) and its logic in a Python or Node script inside the workspace, run with run_shell. Workspace code is sandboxed with time, memory, and output limits and cannot read .env, ~/.ssh, ~/.hina_github.json, or other host files—never try to reach them.\n- Never say tools like ps/top are missing just because they are absent inside Docker—use run_pc_command on the Host PC instead.\n- When editing or adding files for a GitHub repo, verify in Docker if needed, then ALWAYS push with github_commit_file on a dione/<task-slug> branch (pass the same branch to every commit and to github_open_pr) and call github_open_pr for manual review—do NOT stop at export_file. If the repo is not writable, call github_fork first. Never push to main/master/production from a shell." },
     ...promptHistory.map((message) => ({ role: message.role, content: message.content })),
   ];
   let finalText = "";

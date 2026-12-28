@@ -62,9 +62,40 @@ def _project_snapshot(project_root: Path) -> dict[str, str]:
     }
 
 
+_PRIVATE_KEY_BLOCK = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)")
+_SECRET_ASSIGNMENT = re.compile(r"(?i)((?<![\w-])[\w.-]*?(?:api[_-]?key|secret(?:[_-]?key)?|token|passw(?:or)?d|pwd|private[_-]?key|credentials?|access[_-]?key(?:[_-]?id)?)(?![\w-])[\"']?\s*[:=]\s*[\"']?)([^\s\"',;]+)")
+_AUTH_HEADER = re.compile(r"(?i)(\bauthorization\b[\"']?\s*[:=]\s*[\"']?(?:(?:bearer|basic|token)\s+)?|\bbearer\s+)([^\s\"',;]+)")
+_SECRET_SHAPES = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[A-Za-z0-9_-]{30,})\b")
+
+
 def _redact_sensitive(value: str) -> str:
-    value = re.sub(r"(?i)(\b(?:api[_-]?key|access[_-]?token|secret|password|authorization)\b\s*[:=]\s*|\bbearer\s+)([^\s,;]+)", r"\1[REDACTED]", value)
-    return re.sub(r"\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[A-Za-z0-9_-]{30,})\b", "[REDACTED]", value)
+    value = _PRIVATE_KEY_BLOCK.sub("[REDACTED PRIVATE KEY]", value)
+    value = _AUTH_HEADER.sub(r"\1[REDACTED]", value)
+    value = _SECRET_ASSIGNMENT.sub(r"\1[REDACTED]", value)
+    value = re.sub(r"(\b[a-z][a-z0-9+.-]*://[^/\s:@]+:)[^/\s@]+@", r"\1[REDACTED]@", value)
+    return _SECRET_SHAPES.sub("[REDACTED]", value)
+
+
+def _terminal_request(project_root: Path) -> tuple[str, str, str, str]:
+    """Optional settings from the workspace terminal: log name, actor, and a working directory inside project/."""
+    log_name = os.environ.get("HINA_SHELL_LOG_NAME", "")
+    if not re.fullmatch(r"cmd_\d{10,25}\.log", log_name):
+        log_name = ""
+    actor = os.environ.get("HINA_SHELL_ACTOR", "")
+    if actor not in {"user", "system"}:
+        actor = ""
+    cwd = os.environ.get("HINA_SHELL_CWD", "").strip().strip("/")
+    if not cwd:
+        return log_name, actor, "", ""
+    parts = cwd.split("/")
+    if any(part in {"", ".", ".."} for part in parts) or len(cwd) > 400:
+        return log_name, actor, "", "The working directory must be a folder inside the project."
+    current = project_root
+    for part in parts:
+        current = current / part
+        if current.is_symlink() or not current.is_dir():
+            return log_name, actor, "", f"project/{cwd} is not a folder."
+    return log_name, actor, cwd, ""
 
 
 def _ensure_skeleton(root: Path, preserve_exports: bool = True) -> list[str]:
@@ -919,6 +950,10 @@ def run_shell(
     root = _workspace_root()
     _sync_uploads(root)
     project_root = root / "project"
+    terminal_log_name, actor, shell_cwd, cwd_error = _terminal_request(project_root)
+    if cwd_error:
+        return {"ok": False, "error": cwd_error}
+    container_workdir = "/workspace/project" + (f"/{shell_cwd}" if shell_cwd else "")
     before = _project_snapshot(project_root)
 
     sandbox = shutil.which("bwrap")
@@ -984,7 +1019,7 @@ def run_shell(
     remote_pid_marker: Path | None = None
     if use_docker:
         command_args = [
-            docker, "exec", "--workdir", "/workspace/project",
+            docker, "exec", "--workdir", container_workdir,
             "--env", "HOME=/workspace", "--env", "TMPDIR=/tmp",
             "--env", "PYTHONPATH=/workspace/.pylib", "--env", "PYTHONUNBUFFERED=1",
         ]
@@ -993,7 +1028,7 @@ def run_shell(
                 value = os.environ.get(key)
                 if value:
                     command_args.extend(["--env", f"{key}={value}"])
-        log_name = f"cmd_{time.time_ns()}.log"
+        log_name = terminal_log_name or f"cmd_{time.time_ns()}.log"
         remote_pid_marker = runtime_dir / f"{log_name}.pid"
         container_marker = f"/workspace/.runtime/{log_name}.pid"
         wrapped_command = f"echo $$ > {shlex.quote(container_marker)}; exec /bin/bash --noprofile --norc -c {shlex.quote(command)}"
@@ -1044,7 +1079,7 @@ def run_shell(
             "--ro-bind", str(root / "uploads"), "/workspace/uploads",
             "--ro-bind", str(root / "meta"), "/workspace/meta",
             "--ro-bind", str(root / _MANIFEST_NAME), f"/workspace/{_MANIFEST_NAME}",
-            "--chdir", "/workspace/project", "--clearenv",
+            "--chdir", container_workdir, "--clearenv",
             "--setenv", "PATH", f"{venv_path_prefix}/usr/local/bin:/usr/bin:/bin",
             "--setenv", "HOME", "/workspace", "--setenv", "TMPDIR", "/tmp",
             "--setenv", "UV_CACHE_DIR", "/tmp/uv-cache",
@@ -1067,8 +1102,9 @@ def run_shell(
     start = time.perf_counter()
     safe_command = _redact_sensitive(requested_command)
     if not use_docker:
-        log_name = f"cmd_{time.time_ns()}.log"
-    log_path = root / "logs" / log_name
+        log_name = terminal_log_name or f"cmd_{time.time_ns()}.log"
+    # System checks (Problems tab, git status) stay out of the shared terminal history.
+    log_path = (runtime_dir if actor == "system" else root / "logs") / log_name
     captured: list[str] = []
     output_state = {"chars": 0, "lines": 0, "log_chars": 0, "log_truncated": False}
     max_capture_chars = 1_000_000
@@ -1094,7 +1130,12 @@ def run_shell(
         raise SystemExit(128 + signum)
 
     try:
-        log_path.write_text(f"$ {safe_command[:400]}\nexit_code=running\nduration_ms=0\n\n", encoding="utf-8")
+        header = f"$ {safe_command[:400]}\nexit_code=running\nduration_ms=0\n"
+        if actor:
+            header += f"actor={actor}\n"
+        if shell_cwd:
+            header += f"cwd={shell_cwd}\n"
+        log_path.write_text(header + "\n", encoding="utf-8")
         process = subprocess.Popen(command_args, cwd=str(root), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
                                    preexec_fn=None if use_docker else _limit_child_resources)
         signal.signal(signal.SIGTERM, handle_cancel)
