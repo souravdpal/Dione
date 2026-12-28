@@ -1143,20 +1143,22 @@ export async function generateAIResponse(input: {
   let activeModel = model;
   // Backoff happens inside callModelWithCooldown; once the primary model is still
   // rate limited or unavailable after it, the rest of the turn uses the fallback.
-  const requestModel = async (payload: Record<string, unknown>, signal?: AbortSignal) => {
+  type ModelNotice = (message: string, state: "backoff" | "fallback") => void;
+  const statusNotice: ModelNotice = (message) => input.onEvent?.({ type: "status", message });
+  const requestModel = async (payload: Record<string, unknown>, signal?: AbortSignal, notify: ModelNotice = statusNotice) => {
     const onRetry = (delayMs: number, attempt: number) => {
       const seconds = Math.max(1, Math.ceil(delayMs / 1000));
-      input.onEvent?.({ type: "status", message: `The model provider is rate limiting Dione. Waiting ${seconds}s before retry ${attempt}…` });
+      notify(`The model provider is rate limiting Dione. Waiting ${seconds}s before retry ${attempt}…`, "backoff");
     };
     const attempt = (modelName: string) => callModelWithCooldown(
       () => callModel(baseUrl, apiKey, { ...payload, model: modelName }, signal, onRetry),
-      (message) => input.onEvent?.({ type: "status", message }),
+      (message) => notify(message, "backoff"),
     );
     try {
       return await attempt(activeModel);
     } catch (error) {
       if (signal?.aborted || !fallbackModel || fallbackModel === activeModel || !isTransientModelError(error)) throw error;
-      input.onEvent?.({ type: "status", message: `${activeModel} is still unavailable, so Dione is continuing with ${fallbackModel}…` });
+      notify(`${activeModel} is still unavailable, so Dione is continuing with ${fallbackModel}…`, "fallback");
       activeModel = fallbackModel;
       return attempt(activeModel);
     }
@@ -1673,6 +1675,7 @@ export async function generateAIResponse(input: {
   const subagentToolNames: Record<SubagentRole, string[]> = {
     researcher: ["web_search", ...readOnlyWebTools, skillToolName("web", "search_news"), "search_past_conversations", "search_long_term_memory"],
     coder: readOnlyWorkspaceTools,
+    "ui-builder": [...readOnlyWorkspaceTools, ...readOnlyWebTools],
     verifier: [...readOnlyWorkspaceTools, ...readOnlyWebTools],
     critic: [],
   };
@@ -1687,13 +1690,13 @@ export async function generateAIResponse(input: {
       signal: input.signal,
       onEvent: emitEvent,
       toolsFor: (role) => (tools as AgentToolSchema[]).filter((tool) => subagentToolNames[role].includes(tool.function.name)),
-      callModel: async ({ messages: agentMessages, tools: agentTools, maxTokens: agentMaxTokens }, signal) => {
+      callModel: async ({ messages: agentMessages, tools: agentTools, maxTokens: agentMaxTokens }, signal, notify) => {
         const response = await requestModel({
           temperature: 0.2,
           max_tokens: Math.min(agentMaxTokens, Math.max(maxTokens, 800)),
           messages: agentMessages,
           ...(agentTools?.length ? { tools: agentTools, tool_choice: "auto" } : {}),
-        }, signal);
+        }, signal, notify);
         const message = response.choices[0]?.message;
         if (!message) throw new Error("The model returned no message for this subagent.");
         return { content: message.content, tool_calls: message.tool_calls };

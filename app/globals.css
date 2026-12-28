@@ -444,3 +444,24 @@ select {
 .dione-avatar .tool-ring { transform-origin: 32px 32px; animation: dione-spin 1.8s linear infinite; }
 .dione-avatar .tool-ping { transform-origin: 32px 32px; animation: dione-ripple-lg 1.4s ease-out infinite; }
 @keyframes dione-spin-rev { to { transform: rotate(-360deg); } }
+
+/* Multi-agent panel: links flow while a subagent works, then settle. */
+.agent-link-idle { opacity: .25; stroke-dasharray: 3 6; }
+.agent-link-active { stroke-dasharray: 6 8; animation: agent-link-flow .9s linear infinite; filter: drop-shadow(0 0 3px currentColor); }
+.agent-link-done { opacity: .7; }
+.agent-link-error { opacity: .55; stroke-dasharray: 2 5; }
+.agent-link-pulse { offset-rotate: 0deg; animation: agent-link-travel 1.4s cubic-bezier(.45,.05,.55,.95) infinite; will-change: offset-distance; }
+.agent-core-ping { animation: agent-core-ping 1.6s cubic-bezier(0,0,.2,1) infinite; }
+.agent-core-ring { animation: agent-core-ring 2.4s ease-in-out infinite; }
+.agent-bubble-in { animation: agent-bubble-in .35s ease-out both; }
+.agent-progress-bar { background: linear-gradient(90deg, transparent, var(--agent-color, #a78bfa), transparent); background-size: 50% 100%; background-repeat: no-repeat; animation: agent-progress 1.6s ease-in-out infinite; }
+@keyframes agent-link-flow { to { stroke-dashoffset: -28; } }
+@keyframes agent-link-travel { from { offset-distance: 0%; opacity: 0; } 15% { opacity: 1; } 85% { opacity: 1; } to { offset-distance: 100%; opacity: 0; } }
+@keyframes agent-core-ping { 75%, 100% { transform: scale(1.9); opacity: 0; } }
+@keyframes agent-core-ring { 0%,100% { transform: scale(1); opacity: .5; } 50% { transform: scale(1.12); opacity: .15; } }
+@keyframes agent-bubble-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+@keyframes agent-progress { from { background-position: -50% 0; } to { background-position: 150% 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .agent-link-active, .agent-link-pulse, .agent-core-ping, .agent-core-ring, .agent-bubble-in, .agent-progress-bar { animation: none; }
+  .agent-link-pulse { display: none; }
+}

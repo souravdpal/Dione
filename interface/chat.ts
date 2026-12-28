@@ -33,8 +33,18 @@ export interface Message {
   subagents?: ChatSubagentRun[];
 }
 
-export type ChatSubagentRole = "researcher" | "coder" | "verifier" | "critic";
+export type ChatSubagentRole = "researcher" | "coder" | "ui-builder" | "verifier" | "critic";
 export type ChatSubagentStatus = "pending" | "running" | "done" | "error";
+/** What a running subagent is doing right now: working, waiting out a rate limit, or on the fallback model. */
+export type ChatSubagentActivity = "running" | "backoff" | "fallback";
+
+/** A short inter-agent message, e.g. Researcher → Dione: "Verified 3 sources". */
+export interface ChatSubagentHandoff {
+  from: "dione" | ChatSubagentRole;
+  to: "dione" | ChatSubagentRole;
+  text: string;
+  at?: number;
+}
 
 /** One delegated subagent task; the list doubles as the reply's task plan. */
 export interface ChatSubagentRun {
@@ -47,6 +57,8 @@ export interface ChatSubagentRun {
   error?: string;
   startedAt?: number;
   elapsedMs?: number;
+  activity?: ChatSubagentActivity;
+  handoffs?: ChatSubagentHandoff[];
 }
 
 /**
@@ -282,8 +294,9 @@ export type ChatStreamEvent =
   | { type: "skill_artifact"; artifact: SkillGuiArtifact }
   | { type: "message_saved"; role: "user" | "assistant"; dbId: number }
   | { type: "subagent_plan"; runs: Array<{ id: string; role: ChatSubagentRole; goal: string }> }
-  | { type: "subagent_start"; id: string; role: ChatSubagentRole; goal: string }
-  | { type: "subagent_progress"; id: string; message: string }
+  | { type: "subagent_spawn"; id: string; role: ChatSubagentRole; goal: string }
+  | { type: "subagent_status"; id: string; message: string; state?: ChatSubagentActivity }
+  | { type: "subagent_message"; id: string; from: "dione" | ChatSubagentRole; to: "dione" | ChatSubagentRole; text: string }
   | { type: "subagent_done"; id: string; summary: string; elapsedMs: number }
   | { type: "subagent_error"; id: string; error: string; elapsedMs: number }
   | { type: "done"; response: string }

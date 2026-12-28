@@ -1,4 +1,4 @@
-import type { ChatStreamEvent, ChatSubagentRole } from "@/interface/chat";
+import type { ChatStreamEvent, ChatSubagentActivity, ChatSubagentRole } from "@/interface/chat";
 
 export type SubagentRole = ChatSubagentRole;
 
@@ -48,8 +48,15 @@ export interface SubagentResult {
 }
 
 export interface OrchestratorDeps {
-  /** One model round. Implementations own retries, rate-limit backoff, and model fallback. */
-  callModel: (request: { messages: AgentMessage[]; tools?: AgentToolSchema[]; maxTokens: number }, signal: AbortSignal) => Promise<{ content: string | null; tool_calls?: AgentToolCall[] }>;
+  /**
+   * One model round. Implementations own retries, rate-limit backoff, and model fallback,
+   * and report waits or a model switch through `notify` so the subagent's node can show it.
+   */
+  callModel: (
+    request: { messages: AgentMessage[]; tools?: AgentToolSchema[]; maxTokens: number },
+    signal: AbortSignal,
+    notify: (message: string, state: ChatSubagentActivity) => void,
+  ) => Promise<{ content: string | null; tool_calls?: AgentToolCall[] }>;
   /** Runs one already-allowlisted tool and returns its JSON string result. */
   runTool: (call: AgentToolCall, signal: AbortSignal, onProgress: (label: string) => void) => Promise<string>;
   toolsFor: (role: SubagentRole) => AgentToolSchema[];
@@ -79,6 +86,12 @@ const ROLE_CONFIG: Record<SubagentRole, RoleConfig> = {
     maxTokens: 1600,
     prompt: "You are a coding subagent. Inspect the relevant files with the read-only workspace and file tools, then explain the concrete change needed: exact files, functions, and the reasoning. You cannot edit files or run commands; describe the edit precisely so the main agent can apply it.",
   },
+  "ui-builder": {
+    maxSteps: 5,
+    timeoutMs: 120_000,
+    maxTokens: 1800,
+    prompt: "You are a UI-builder subagent. Inspect the relevant components, styles, and assets with the read-only tools, then specify the interface change: layout, components, states (loading, empty, error), keyboard and screen-reader access, and the exact markup or styling to add. You cannot edit files; describe the change precisely so the main agent can apply it.",
+  },
   verifier: {
     maxSteps: 5,
     timeoutMs: 120_000,
@@ -101,7 +114,19 @@ const MAX_TASKS = 4;
 const MAX_PARALLEL = 2;
 const MAX_TOOL_CALLS_PER_STEP = 3;
 const MAX_TOOL_RESULT_CHARS = 6000;
-const ROLES: readonly SubagentRole[] = ["researcher", "coder", "verifier", "critic"];
+const ROLES: readonly SubagentRole[] = ["researcher", "coder", "ui-builder", "verifier", "critic"];
+
+const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+/** One-line handoff back to Dione, e.g. "Verified 3 sources · 4 findings · high confidence". */
+function handoffSummary(result: SubagentResult): string {
+  const parts: string[] = [];
+  if (result.sources.length) parts.push(`${result.role === "verifier" ? "Verified" : "Found"} ${plural(result.sources.length, "source")}`);
+  if (result.findings.length) parts.push(plural(result.findings.length, "finding"));
+  if (result.issues.length) parts.push(`${plural(result.issues.length, "issue")} flagged`);
+  parts.push(`${result.confidence} confidence`);
+  return parts.join(" · ");
+}
 
 /** Validates the main model's delegate_subagents arguments. Returns an error string for the model when they are unusable. */
 export function parseDelegation(args: Record<string, unknown>, idPrefix: string): { tasks: SubagentTask[] } | { error: string } {
@@ -116,7 +141,7 @@ export function parseDelegation(args: Record<string, unknown>, idPrefix: string)
     tasks.push({ id: `${idPrefix}-${tasks.length + 1}`, role, goal });
   }
   if (!tasks.length) return { error: `Provide 1-${MAX_TASKS} tasks, each with a role (${ROLES.join(", ")}) and a specific goal.` };
-  if (tasks.every((task) => task.role === "critic")) return { error: "A critic needs at least one researcher, coder, or verifier task to review." };
+  if (tasks.every((task) => task.role === "critic")) return { error: "A critic needs at least one researcher, coder, ui-builder, or verifier task to review." };
   return { tasks };
 }
 
@@ -192,7 +217,14 @@ async function runSubagent(task: SubagentTask, deps: OrchestratorDeps, priorResu
   const tools = task.role === "critic" ? [] : deps.toolsFor(task.role);
   const allowed = new Set(tools.map((tool) => tool.function.name));
   const seenUrls = new Set<string>();
-  const progress = (message: string) => deps.onEvent({ type: "subagent_progress", id: task.id, message: message.slice(0, 160) });
+  const progress = (message: string, state: ChatSubagentActivity = "running") => deps.onEvent({ type: "subagent_status", id: task.id, message: message.slice(0, 160), state });
+  const handoff = (text: string, toDione: boolean) => deps.onEvent({
+    type: "subagent_message",
+    id: task.id,
+    from: toDione ? task.role : "dione",
+    to: toDione ? "dione" : task.role,
+    text: text.replace(/\s+/g, " ").trim().slice(0, 160),
+  });
 
   const reviewMaterial = task.role === "critic" && priorResults.length
     ? `\n\nResults to review:\n${JSON.stringify(priorResults.map(({ role, goal, status, summary, findings, sources, issues, error }) => ({ role, goal, status, summary, findings, sources, issues, error })), null, 1).slice(0, 12_000)}`
@@ -203,16 +235,18 @@ async function runSubagent(task: SubagentTask, deps: OrchestratorDeps, priorResu
     { role: "user", content: `User request and context:\n${deps.context.slice(0, 4000)}\n\nYour task: ${task.goal}${reviewMaterial}` },
   ];
 
-  deps.onEvent({ type: "subagent_start", id: task.id, role: task.role, goal: task.goal });
+  deps.onEvent({ type: "subagent_spawn", id: task.id, role: task.role, goal: task.goal });
+  handoff(task.role === "critic" ? `Review ${plural(priorResults.length, "result")} for gaps and contradictions` : task.goal, false);
   let steps = 0;
   try {
     for (; steps < config.maxSteps; steps++) {
       const lastStep = steps === config.maxSteps - 1;
       if (lastStep && tools.length) messages.push({ role: "user", content: "This is your final step. Do not call tools; return the JSON result now from what you have." });
-      const answer = await deps.callModel({ messages, tools: tools.length && !lastStep ? tools : undefined, maxTokens: config.maxTokens }, signal);
+      const answer = await deps.callModel({ messages, tools: tools.length && !lastStep ? tools : undefined, maxTokens: config.maxTokens }, signal, (message, state) => progress(message, state));
       const calls = answer.tool_calls ?? [];
       if (!calls.length) {
         const result = toResult(task, answer.content ?? "", seenUrls, steps + 1, startedAt);
+        handoff(handoffSummary(result), true);
         deps.onEvent({ type: "subagent_done", id: task.id, summary: result.summary.slice(0, 400), elapsedMs: result.elapsedMs });
         return result;
       }
@@ -235,6 +269,7 @@ async function runSubagent(task: SubagentTask, deps: OrchestratorDeps, priorResu
       }
     }
     const result = failedResult(task, "error", "Ran out of steps before returning a result.", steps, startedAt);
+    handoff(`Couldn't finish: ${result.error}`, true);
     deps.onEvent({ type: "subagent_error", id: task.id, error: result.error!, elapsedMs: result.elapsedMs });
     return result;
   } catch (error) {
@@ -244,6 +279,7 @@ async function runSubagent(task: SubagentTask, deps: OrchestratorDeps, priorResu
       ? `Timed out after ${Math.round(config.timeoutMs / 1000)}s.`
       : error instanceof Error ? error.message.replace(/\s+/g, " ").slice(0, 240) : "Subagent failed.";
     const result = failedResult(task, timedOut ? "timeout" : "error", message, steps, startedAt);
+    handoff(`Couldn't finish: ${message}`, true);
     deps.onEvent({ type: "subagent_error", id: task.id, error: message, elapsedMs: result.elapsedMs });
     return result;
   }
@@ -280,7 +316,7 @@ export const DELEGATE_SUBAGENTS_TOOL: AgentToolSchema = {
   type: "function",
   function: {
     name: "delegate_subagents",
-    description: "Delegate independent parts of a complex task to focused read-only subagents that run in parallel and return structured JSON (summary, findings, sources, issues, confidence). Roles: researcher (web research with exact source URLs), coder (inspects workspace or PC files and specifies the exact change), verifier (checks a claim, plan, or change against evidence), critic (reviews the other results for gaps and contradictions; runs last). Use for multi-part research, comparisons, or code investigations that benefit from parallel work; do not use for simple questions or casual chat. Subagents cannot edit files, run commands, or show anything to the user: you still write the final answer and perform any edits yourself.",
+    description: "Delegate independent parts of a complex task to focused read-only subagents that run in parallel and return structured JSON (summary, findings, sources, issues, confidence). Roles: researcher (web research with exact source URLs), coder (inspects workspace or PC files and specifies the exact change), ui-builder (inspects components and styles and specifies an interface change), verifier (checks a claim, plan, or change against evidence), critic (reviews the other results for gaps and contradictions; runs last). Use for multi-part research, comparisons, or code investigations that benefit from parallel work; do not use for simple questions or casual chat. Subagents cannot edit files, run commands, or show anything to the user: you still write the final answer and perform any edits yourself.",
     parameters: {
       type: "object",
       properties: {
