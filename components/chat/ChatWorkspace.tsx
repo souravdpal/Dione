@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { LocalPlayer } from "./LocalPlayer";
 import { buildContextSummary } from "@/lib/ai/context-window";
+import { isSmallTalk } from "@/lib/ai/turn-extras";
 import { useRouter } from "next/navigation";
 import {
   AudioLines,
@@ -67,6 +68,16 @@ function uploadsFromMessage(message: Message): UploadedChatFile[] {
 }
 type RpCharacterOption = { id: string; name: string; imageUrl: string; tagline: string };
 const CHESS_STORAGE_KEY = "hina-active-chess-games-v1";
+
+/** Shown after a first-turn greeting, where reply-based follow-ups would be empty. */
+const STARTER_PROMPTS: Partial<Record<ChatMode, string[]>> = {
+  coding: ["Build a small web app with me", "Help me debug an error", "Write a Python script", "Explain how some code works"],
+  agentic: ["Research a topic in depth", "Plan a multi-step project", "Compare a few options for me"],
+  live: ["What's in the news today?", "Latest AI releases this week", "Check a live score or price"],
+  rp: ["Set the scene", "Tell me about yourself", "Start an adventure"],
+};
+
+const formatTokens = (tokens: number) => tokens >= 1000 ? `${(tokens / 1000).toFixed(tokens >= 100_000 ? 0 : 1)}k` : String(tokens);
 
 function lastChessBoard(session: ChatSession): SkillGuiArtifact | undefined {
   for (const message of [...session.messages].reverse()) {
@@ -678,6 +689,20 @@ export function ChatWorkspace() {
       }));
       return;
     }
+    if (event.type === "title") {
+      setSessions((prev) => prev.map((session) => session.id !== sessionId ? session : { ...session, title: event.title }));
+      return;
+    }
+    if (event.type === "context_usage" || event.type === "follow_ups") {
+      const patch: Partial<Message> = event.type === "follow_ups"
+        ? { followUps: event.items }
+        : { contextUsage: { usedTokens: event.usedTokens, windowTokens: event.windowTokens, peakTokens: event.peakTokens, source: event.source, windowSource: event.windowSource, model: event.model } };
+      setSessions((prev) => prev.map((session) => session.id !== sessionId ? session : {
+        ...session,
+        messages: session.messages.map((message) => message.id === messageId ? { ...message, ...patch } : message),
+      }));
+      return;
+    }
     if (event.type === "permission_request") {
       setSessions((prev) => prev.map((session) => session.id !== sessionId ? session : {
         ...session,
@@ -1249,15 +1274,17 @@ export function ChatWorkspace() {
 
   const lastReply = [...activeSession.messages].reverse().find((message) => message.role === "assistant" && message.content.trim());
   const canSuggest = Boolean(lastReply && activeSession.messages[activeSession.messages.length - 1]?.id === lastReply.id && !isWaitingForResponse && !streamingMessageId);
+  const lastUserText = activeSession.messages.findLast((message) => message.role === "user" && !message.internal)?.content ?? "";
+  const userTurns = activeSession.messages.filter((message) => message.role === "user" && !message.internal).length;
   const suggestions = !canSuggest || !lastReply ? [] : currentBoard && currentBoard.active !== false && !isFinishedChessGame(currentBoard)
     ? ["Talk through my last move", "Give me a hint", "What are you planning?"]
-    : lastReply.searches?.some((search) => search.kind === "images")
-      ? ["Find more like these", "Try a different style", "Show the best source"]
-      : /```|\b(code|function|bug|error|typescript|python)\b/i.test(lastReply.content)
-        ? ["Walk me through this", "Show a smaller example", "What should I test next?"]
-        : lastReply.searches?.length
-          ? ["Compare the sources", "Go deeper on this", "What changed most recently?"]
-          : activeSession.mode === "rp" ? ["Stay close", "Ask how she feels", "Change the scene"] : ["Go a little deeper", "Show me an example", "What should I try next?"];
+    : lastReply.followUps?.length
+      ? lastReply.followUps
+      : isSmallTalk(lastUserText)
+        ? userTurns <= 1 ? STARTER_PROMPTS[activeSession.mode] ?? [] : []
+        : lastReply.searches?.some((search) => search.kind === "images")
+          ? ["Find more like these", "Try a different style", "Show the best source"]
+          : activeSession.mode === "rp" ? ["Stay close", "Ask how she feels", "Change the scene"] : [];
 
   const rpCharacterPicker = <label className="hina-chip inline-flex h-8 items-center gap-2 rounded-xl px-2.5 text-xs font-medium">
     <Sparkles className="h-3.5 w-3.5 shrink-0" />
@@ -1269,22 +1296,28 @@ export function ChatWorkspace() {
     </select>
   </label>;
 
-  const ctxChars = activeSession.messages.reduce((sum, m) => sum + (m.content?.length ?? 0), 0);
-  const ctxLimit = activeSession.mode === "rp" ? 24000 : 12000;
-  const ctxPct = Math.min(100, Math.round((ctxChars / ctxLimit) * 100));
-  const ctxTone = ctxPct >= 80 ? "bg-rose-400" : ctxPct >= 50 ? "bg-amber-400" : "bg-violet-400";
+  const latestUsage = activeSession.messages.findLast((message) => message.contextUsage)?.contextUsage;
+  const knownWindow = latestUsage?.windowTokens
+    ?? sessions.flatMap((session) => session.mode === activeSession.mode ? session.messages : []).findLast((message) => message.contextUsage)?.contextUsage?.windowTokens;
+  const estimatedTokens = Math.ceil(activeSession.messages.reduce((sum, message) => sum + (message.content?.length ?? 0), 0) / 3.5);
+  const ctxUsed = latestUsage?.usedTokens ?? estimatedTokens;
+  const ctxPct = knownWindow ? Math.min(100, Math.round((ctxUsed / knownWindow) * 100)) : null;
+  const ctxTone = (ctxPct ?? 0) >= 85 ? "bg-rose-400" : (ctxPct ?? 0) >= 60 ? "bg-amber-400" : "bg-violet-400";
+  const ctxTitle = knownWindow
+    ? `${latestUsage?.source === "provider" ? "" : "About "}${ctxUsed.toLocaleString()} of ${knownWindow.toLocaleString()} tokens in ${latestUsage?.model ?? "the model"}'s context window${latestUsage?.windowSource === "default" ? " (the provider does not report its window; 32k assumed)" : ""}${latestUsage?.peakTokens ? ` · peak ${latestUsage.peakTokens.toLocaleString()} during tool steps` : ""}. Older turns are compacted automatically.`
+    : "Context usage appears after Dione's next reply.";
   const contextPill = activeSession.messages.length >= 2 ? (
     <div className="mb-1.5 flex justify-center px-4">
-      <div className="inline-flex items-center gap-2.5 rounded-full border border-white/[0.08] bg-[#141418]/80 px-2.5 py-1 text-[10.5px] text-zinc-400 shadow-lg shadow-black/20 backdrop-blur-md">
+      <div title={ctxTitle} className="inline-flex items-center gap-2.5 rounded-full border border-white/[0.08] bg-[#141418]/80 px-2.5 py-1 text-[10.5px] text-zinc-400 shadow-lg shadow-black/20 backdrop-blur-md">
         <span className="text-[9.5px] font-medium uppercase tracking-[0.08em] text-zinc-500">Ctx</span>
         <div className="h-1 w-14 overflow-hidden rounded-full bg-white/[0.08]">
           <div
             className={`h-full rounded-full transition-all duration-300 ${ctxTone}`}
-            style={{ width: `${Math.max(4, ctxPct)}%` }}
+            style={{ width: `${Math.max(4, ctxPct ?? 0)}%` }}
           />
         </div>
         <span className="tabular-nums text-zinc-300">
-          {ctxPct}% <span className="text-zinc-600">·</span> {activeSession.messages.length} msgs
+          {ctxPct === null ? "—" : `${latestUsage?.source === "provider" ? "" : "≈"}${ctxPct}%`} <span className="text-zinc-600">·</span> {formatTokens(ctxUsed)}{knownWindow ? `/${formatTokens(knownWindow)}` : ""}
         </span>
         <button
           type="button"
@@ -1297,10 +1330,10 @@ export function ChatWorkspace() {
     </div>
   ) : null;
 
-  const ctxFull = ctxPct >= 100;
+  const ctxFull = latestUsage?.source === "provider" && ctxPct !== null && ctxPct >= 98;
   const chatComposer = ctxFull ? (
     <div className="rounded-2xl border border-rose-400/35 bg-rose-500/[0.08] px-4 py-3.5 text-center backdrop-blur-xl shadow-[0_0_24px_rgba(244,63,94,0.10)]">
-      <p className="text-xs font-semibold text-rose-100">Context window full (100% · {activeSession.messages.length} msgs)</p>
+      <p className="text-xs font-semibold text-rose-100">Context window full ({ctxPct}% · {formatTokens(ctxUsed)} of {formatTokens(knownWindow ?? 0)} tokens)</p>
       <p className="mt-1 text-[11px] text-zinc-300">This chat is locked to prevent drift and hallucinations. Your long-term memories stay saved.</p>
       <button
         type="button"

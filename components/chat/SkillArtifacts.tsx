@@ -16,6 +16,7 @@ import { TerminalCard } from "./TerminalCard";
 import { DiffCard } from "./DiffCard";
 import { PermissionCard } from "./PermissionCard";
 import { ActionCard } from "./ActionCard";
+import { FileName } from "./FileName";
 
 type SkillArtifactsProps = {
   artifacts: SkillGuiArtifact[];
@@ -220,7 +221,7 @@ export function SkillArtifacts({
   const hasOtherArtifacts = artifacts.some((artifact) => artifact.kind !== "chess_board" && artifact.kind !== "chess_move");
   return (
     <section className={hasOtherArtifacts ? "mt-3 border-t border-white/[0.08] pt-3" : "mt-3"} aria-label="Work results">
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         {otherArtifacts.map((artifact, index) => {
           const artifactUrl = artifact.url ?? "";
           const key = artifact.kind + "-" + (artifact.url ?? artifact.label ?? "html") + "-" + index;
@@ -318,7 +319,9 @@ export function SkillArtifacts({
             <a key={key} href={artifactUrl} target="_blank" rel="noopener noreferrer" download={isDownload ? artifact.filename || undefined : undefined} className="hina-chip flex min-w-0 items-center gap-3 rounded-xl px-3 py-2.5">
               <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-black/5 text-violet-400 dark:bg-white/[0.06]"><Icon className="h-4 w-4" /></span>
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-xs font-medium">{artifact.label || artifact.filename || (isDownload ? "Download file" : "Open link")}</span>
+                {isDownload
+                  ? <FileName name={artifact.label || artifact.filename || "Download file"} className="text-xs font-medium" />
+                  : <span className="block truncate text-xs font-medium">{artifact.label || "Open link"}</span>}
                 {artifact.description && <span className="block truncate text-[11px] opacity-60">{artifact.description}</span>}
               </span>
               <ExternalLink className="h-3.5 w-3.5 shrink-0 opacity-45" />

@@ -21,7 +21,12 @@ import {
   searchLongTermMemories,
   searchOtherModeContext,
   getRpCharacter,
+  conversationHasTaskTitle,
+  setConversationTaskTitle,
+  updateConversationMessageMeta,
 } from "./memory";
+import { capToolResult, compactToolLoop, estimateTokens, historyBudget, messageChars, resolveModelContextWindow } from "./model-context";
+import { generateTurnExtras, isMeaningfulTask, isSmallTalk } from "./turn-extras";
 import { getModeSkills, getSkillRegistry, loadModeSkill, runSkillFunction } from "./skills";
 import { AUTO_PLAN, decideTurnCapabilities, routerIsConfident } from "./decision";
 import { UI_CONTROL_TOOL, parseUiControl } from "./ui-control";
@@ -75,6 +80,7 @@ type SkillTool = { type: "function"; function: { name: string; description: stri
 
 interface ChatCompletionResponse {
   choices: { message: { role: string; content: string | null; tool_calls?: ToolCall[] } }[];
+  usage?: { prompt_tokens?: number; completion_tokens?: number };
 }
 
 const MODEL_REQUEST_TIMEOUT_MS = 48_000;
@@ -1140,6 +1146,8 @@ export async function generateAIResponse(input: {
   uploadedFiles?: UploadedInputFile[];
   signal?: AbortSignal;
   onEvent?: (event: ChatStreamEvent) => void;
+  /** Work that may finish after `done` (title, follow-up prompts); the stream waits briefly for it. */
+  afterDone?: (task: Promise<void>) => void;
 }): Promise<string> {
   const User = await getSessionUser();
   if (!User) throw new Error("Unauthorized");
@@ -1153,6 +1161,7 @@ export async function generateAIResponse(input: {
   const maxTokens = setting.maxTokens ?? 2048;
   const systemPrompt = isRp ? "" : setting.systemPrompt ?? "";
   if (!apiKey.trim()) throw new Error(isRp ? "Add an RP API key in RP settings before starting a roleplay." : "Add your API key in Settings before chatting.");
+  const contextWindowPromise = resolveModelContextWindow(baseUrl, apiKey, model);
   const fallbackModel = isRp ? "" : (setting.fallbackModel ?? "").trim();
   let activeModel = model;
   // Backoff happens inside callModelWithCooldown; once the primary model is still
@@ -1280,8 +1289,10 @@ export async function generateAIResponse(input: {
     saveUserMessage();
   }
 
-  const storedHistory = getConversationHistory(userId, conversationId, mode, isRp ? 80 : 16);
-  const history = buildManagedHistory(storedHistory, isRp ? 24000 : 12000, isRp ? 80 : 16, isRp ? 16 : 8);
+  const contextWindow = await contextWindowPromise;
+  const budget = historyBudget(contextWindow.windowTokens, isRp);
+  const storedHistory = getConversationHistory(userId, conversationId, mode, budget.maxMessages);
+  const history = buildManagedHistory(storedHistory, budget.chars, budget.maxMessages, budget.keepRecent);
   if (!input.silentPrompt && (!history.length || history[history.length - 1].role !== "user")) {
     saveUserMessage();
   }
@@ -1765,10 +1776,17 @@ export async function generateAIResponse(input: {
   let taskCompletionSummary = "";
   let hasUsedTools = false;
   let lastToolCallFailed = false;
+  let firstPromptTokens: number | null = null;
+  let firstPromptChars = 0;
+  let peakPromptTokens = 0;
+  let usageFromProvider = true;
+  const fullToolOutputs: string[] = [];
   const runToolRounds = async (firstRound: number, lastRound: number) => {
     for (let round = firstRound; round < lastRound; round++) {
       if (input.signal?.aborted) break;
       input.onEvent?.({ type: "status", message: round === 0 ? "Dione is lining up the next move…" : "Dione is connecting the new result…" });
+      const promptChars = round > 0 ? compactToolLoop(messages, contextWindow.windowTokens, maxTokens + 1_500).chars : messageChars(messages);
+      if (!firstPromptChars) firstPromptChars = promptChars + JSON.stringify(tools).length;
       const result = await requestModel({
         temperature,
         max_tokens: maxTokens,
@@ -1786,6 +1804,11 @@ export async function generateAIResponse(input: {
                 ? { type: "function", function: { name: skillToolName("github", "github_list_repos") } }
                 : "auto",
       }, input.signal);
+      const reportedPrompt = Number(result.usage?.prompt_tokens);
+      const promptTokens = Number.isFinite(reportedPrompt) && reportedPrompt > 0 ? reportedPrompt : estimateTokens(promptChars + JSON.stringify(tools).length);
+      if (!(Number.isFinite(reportedPrompt) && reportedPrompt > 0)) usageFromProvider = false;
+      if (firstPromptTokens === null) firstPromptTokens = promptTokens;
+      peakPromptTokens = Math.max(peakPromptTokens, promptTokens);
       const answer = result.choices[0]?.message;
       if (!answer) break;
       if (!answer.tool_calls?.length) {
@@ -1932,7 +1955,8 @@ export async function generateAIResponse(input: {
         } else if (prematureTaskDone) {
           input.onEvent?.({ type: "tool_result", id: toolCall.id, tool: eventTool, label: "Double-checking the reply", status: "complete" });
         }
-        messages.push({ role: "tool", tool_call_id: toolCall.id, content: toolResult });
+        fullToolOutputs.push(toolResult);
+        messages.push({ role: "tool", tool_call_id: toolCall.id, content: capToolResult(toolResult, contextWindow.windowTokens) });
         if (toolCall.function.name === "task_done" && !isError && !prematureTaskDone) {
           taskCompletionSummary = typeof args.summary === "string" ? args.summary.trim().slice(0, 500) : "Task completed.";
           break;
@@ -1958,6 +1982,7 @@ export async function generateAIResponse(input: {
 
   const groundedTurn = turnEvidence.usedWebTools || (input.mode === "live" && Boolean(webSearchContext));
   const currentVerifiedUrls = () => verifiedUrlSet([
+    ...fullToolOutputs,
     ...messages.flatMap((message) => message.role === "tool" && typeof message.content === "string" ? [message.content] : []),
     webSearchContext,
     visionActionContext,
@@ -2110,10 +2135,43 @@ export async function generateAIResponse(input: {
     checkLinks: groundedTurn,
   });
   if (sanitized) finalText = sanitized;
+  const usedTokens = (firstPromptTokens ?? estimateTokens(firstPromptChars || messageChars(messages))) + estimateTokens(finalText.length);
+  input.onEvent?.({
+    type: "context_usage",
+    usedTokens,
+    windowTokens: contextWindow.windowTokens,
+    ...(peakPromptTokens > usedTokens ? { peakTokens: peakPromptTokens } : {}),
+    source: firstPromptTokens !== null && usageFromProvider ? "provider" : "estimate",
+    windowSource: contextWindow.source,
+    model: activeModel,
+  });
   const assistantMessageId = appendConversationMessage({ userId, sessionId: conversationId, role: "assistant", content: finalText, title, mode: input.mode, artifacts: persistedArtifacts, rpCharacterId: input.rpCharacterId });
   for (const searchId of emittedSearchIds) {
     linkVisionSearchToMessage(userId, conversationId, searchId, assistantMessageId);
   }
   input.onEvent?.({ type: "message_saved", role: "assistant", dbId: assistantMessageId });
+
+  const wantTitle = !input.silentPrompt && mode !== "chess" && isMeaningfulTask(input.query, hasUsedTools) && !conversationHasTaskTitle(userId, conversationId);
+  const wantFollowUps = !input.silentPrompt && mode !== "chess" && !playerPlaybackError && !isSmallTalk(input.query) && finalText.length >= 40;
+  if (input.afterDone && (wantTitle || wantFollowUps)) {
+    input.afterDone(generateTurnExtras({
+      query: input.query,
+      reply: finalText,
+      mode,
+      wantTitle,
+      wantFollowUps,
+      config: {
+        url: setting.decisionApiUrl?.trim() || baseUrl,
+        apiKey: setting.decisionApiKey?.trim() || apiKey,
+        model: setting.decisionModel?.trim() || model,
+      },
+    }).then(({ title: taskTitle, followUps }) => {
+      if (taskTitle && setConversationTaskTitle(userId, conversationId, taskTitle)) input.onEvent?.({ type: "title", title: taskTitle });
+      if (followUps.length) {
+        updateConversationMessageMeta(userId, conversationId, assistantMessageId, { followUps });
+        input.onEvent?.({ type: "follow_ups", items: followUps });
+      }
+    }).catch(() => undefined));
+  }
   return finalText;
 }

@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 
 import type { ArtifactKind, ExtractedArtifact } from "@/interface";
+import { FileName } from "./FileName";
 
 export type { ArtifactKind, ExtractedArtifact };
 
@@ -286,9 +287,7 @@ export function LinkArtifacts({ content, youtubeOnly = false }: { content: strin
                       {getFileIcon(artifact.filename)}
                     </span>
                     <div className="min-w-0">
-                      <p className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                        {artifact.label}
-                      </p>
+                      <FileName name={artifact.label} className="text-xs font-semibold text-zinc-900 dark:text-zinc-100" />
                       <p className="truncate text-[11px] text-emerald-700 dark:text-emerald-400">
                         Same-domain • Downloadable
                       </p>

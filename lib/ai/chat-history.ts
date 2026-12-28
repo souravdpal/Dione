@@ -41,6 +41,8 @@ export function loadChatMessages(userId: number, conversationId: string, context
       ...(message.meta?.activityFeed?.length ? { activityFeed: message.meta.activityFeed } : {}),
       ...(message.meta?.subagents?.length ? { subagents: message.meta.subagents } : {}),
       ...(message.meta?.interrupted ? { interrupted: true } : {}),
+      ...(message.meta?.followUps?.length ? { followUps: message.meta.followUps } : {}),
+      ...(message.meta?.contextUsage ? { contextUsage: message.meta.contextUsage } : {}),
     };
   });
 }

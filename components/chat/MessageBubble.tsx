@@ -14,6 +14,7 @@ import { VisionGallery } from "./VisionGallery";
 import { inferGalleryPresentation, parseGalleryDirective } from "@/lib/ai/vision/presentation";
 import { ActivityCard } from "./ActivityCard";
 import { AgentActivityPanel } from "./AgentActivityPanel";
+import { FileName } from "./FileName";
 import { groundImageQuery, imageResultMatches } from "@/lib/ai/image-relevance";
 
 interface MessageBubbleProps {
@@ -270,7 +271,7 @@ export function MessageBubble({
                 {attachments.map((file, index) => <a key={`${file.url}-${index}`} href={file.url} download={file.filename || true} className="flex min-w-52 max-w-full items-center gap-2.5 rounded-xl border border-white/15 bg-white/10 px-3 py-2 text-left transition hover:bg-white/15">
                   <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-white/10"><FileIcon className="h-4 w-4" /></span>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium">{file.filename || file.label || "Attached file"}</span>
+                    <FileName name={file.filename || file.label || "Attached file"} className="text-sm font-medium" />
                     <span className="block truncate text-[11px] text-white/65">{formatFileSize(file.size)}{file.mimeType ? ` · ${file.mimeType}` : ""}</span>
                   </span>
                   <Download className="h-4 w-4 shrink-0 text-white/70" />

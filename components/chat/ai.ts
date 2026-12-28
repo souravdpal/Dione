@@ -43,33 +43,43 @@ export async function ai(
     if (!response.body) throw new Error("The chat stream did not include a response body.");
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
-    let buffer = "";
-    let finalResponse: string | undefined;
-    let streamError: string | undefined;
-    const handleBlock = (block: string) => {
-      const data = block.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).join("\n");
-      if (!data) return;
-      try {
-        const event = JSON.parse(data) as ChatStreamEvent;
-        if (event.type === "done") finalResponse = event.response;
-        else if (event.type === "error") streamError = event.error;
+    // The reply resolves at `done`; reading continues so the chat title and follow-up prompts still arrive.
+    return new Promise<string>((resolve, reject) => {
+      let buffer = "";
+      let settled = false;
+      let streamError: string | undefined;
+      const handleBlock = (block: string) => {
+        const data = block.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).join("\n");
+        if (!data) return;
+        let event: ChatStreamEvent;
+        try {
+          event = JSON.parse(data) as ChatStreamEvent;
+        } catch {
+          return; // Ignore malformed SSE frames and continue reading valid events.
+        }
+        if (event.type === "done") {
+          if (!settled) { settled = true; resolve(event.response); }
+        } else if (event.type === "error") streamError = event.error;
         else onEvent?.(event);
-      } catch {
-        // Ignore malformed SSE frames and continue reading valid events.
-      }
-    };
-    while (true) {
-      const { done, value } = await reader.read();
-      buffer += decoder.decode(value, { stream: !done });
-      const blocks = buffer.split(/\r?\n\r?\n/);
-      buffer = blocks.pop() ?? "";
-      blocks.forEach(handleBlock);
-      if (done) break;
-    }
-    if (buffer.trim()) handleBlock(buffer);
-    if (streamError) throw new Error(streamError);
-    if (finalResponse === undefined) throw new Error("The chat stream ended before the response was complete.");
-    return finalResponse;
+      };
+      void (async () => {
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            buffer += decoder.decode(value, { stream: !done });
+            const blocks = buffer.split(/\r?\n\r?\n/);
+            buffer = blocks.pop() ?? "";
+            blocks.forEach(handleBlock);
+            if (done) break;
+          }
+          if (buffer.trim()) handleBlock(buffer);
+          if (!settled) reject(new Error(streamError || "The chat stream ended before the response was complete."));
+        } catch (error) {
+          if (!settled) reject(error);
+        }
+        settled = true;
+      })();
+    });
   }
 
   const data: unknown = await response.json().catch(() => null);

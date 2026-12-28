@@ -4,6 +4,7 @@ import React, { useEffect, useRef } from "react";
 import { ArrowRightLeft, Command, File as FileIcon, Paperclip, SendHorizontal, Sparkles, Square, X } from "lucide-react";
 import { CHAT_MODES, ChatMode } from "./types";
 import type { UploadedChatFile } from "@/interface/chat";
+import { FileName } from "./FileName";
 
 export type ComposerCommand = { id: string; label: string; description: string; value: string; category: "command" | "skill" };
 
@@ -191,7 +192,7 @@ export function ChatInput({
           {(files.length > 0 || isUploadingFiles) && <div className="flex flex-wrap gap-2 px-3 pt-3" aria-label="Attached files">
             {files.map((file) => <div key={file.id} className="flex max-w-full items-center gap-2 rounded-xl border border-zinc-200 bg-white px-2.5 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-950">
               <FileIcon className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
-              <span className="max-w-48 truncate text-zinc-700 dark:text-zinc-200" title={file.filename}>{file.filename}</span>
+              <FileName name={file.filename} className="max-w-56 text-zinc-700 dark:text-zinc-200" />
               <span className="shrink-0 text-zinc-400">{formatFileSize(file.size)}</span>
               <button type="button" onClick={() => onRemoveFile(file.id)} className="rounded p-0.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 dark:hover:bg-zinc-800 dark:hover:text-zinc-100" aria-label={`Remove ${file.filename}`} title="Remove file"><X className="h-3.5 w-3.5" /></button>
             </div>)}

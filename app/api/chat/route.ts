@@ -311,8 +311,9 @@ export async function POST(request: Request) {
           }
           if (!cancelled && !generationController.signal.aborted) controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
         };
-        void generateAIResponse({ query, conversationId, title, mode, regenerate, allowCrossModeContext, silentPrompt, modelContext, uploadedFiles, rpCharacterId, signal: generationController.signal, onEvent: send })
-          .then((response) => {
+        const lateWork: Promise<void>[] = [];
+        void generateAIResponse({ query, conversationId, title, mode, regenerate, allowCrossModeContext, silentPrompt, modelContext, uploadedFiles, rpCharacterId, signal: generationController.signal, onEvent: send, afterDone: (task) => { lateWork.push(task); } })
+          .then(async (response) => {
             const taskState = getAgentTaskState(user.id, conversationId);
             if (taskState?.status === "working") {
               setAgentTaskState(user.id, conversationId, "interrupted", "Dione returned without marking the tool task complete.");
@@ -322,6 +323,7 @@ export async function POST(request: Request) {
               send({ type: "task_state", status: "completed", detail: "Response finished." });
             }
             send({ type: "done", response });
+            if (lateWork.length) await Promise.race([Promise.allSettled(lateWork), new Promise((resolve) => setTimeout(resolve, 8_000))]);
           })
           .catch((error) => {
             if (generationController.signal.aborted) return;

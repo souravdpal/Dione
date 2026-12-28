@@ -1,4 +1,4 @@
-import type { ChatActivityFeedItem, ChatMessageMeta, ChatSearchResults, ChatStreamEvent, ChatSubagentRun } from "@/interface/chat";
+import type { ChatActivityFeedItem, ChatContextUsage, ChatMessageMeta, ChatSearchResults, ChatStreamEvent, ChatSubagentRun } from "@/interface/chat";
 import { applySubagentEvent, isSubagentEvent, settleSubagentRuns } from "@/lib/ai/agents/runs";
 
 const MAX_FEED_ITEMS = 60;
@@ -11,10 +11,20 @@ export function createMessageMetaTracker() {
   const feed: ChatActivityFeedItem[] = [];
   const webSearches: ChatSearchResults[] = [];
   let subagents: ChatSubagentRun[] = [];
+  let contextUsage: ChatContextUsage | undefined;
+  let followUps: string[] = [];
 
   const track = (event: ChatStreamEvent) => {
     if (isSubagentEvent(event)) {
       subagents = applySubagentEvent(subagents, event);
+      return;
+    }
+    if (event.type === "context_usage") {
+      contextUsage = { usedTokens: event.usedTokens, windowTokens: event.windowTokens, peakTokens: event.peakTokens, source: event.source, windowSource: event.windowSource, model: event.model };
+      return;
+    }
+    if (event.type === "follow_ups") {
+      followUps = event.items;
       return;
     }
     if (event.type === "tool_start") {
@@ -55,6 +65,8 @@ export function createMessageMetaTracker() {
     ...(webSearches.length ? { webSearches: [...webSearches] } : {}),
     ...(subagents.length ? { subagents: settleSubagentRuns(subagents, interrupted) } : {}),
     ...(interrupted ? { interrupted: true } : {}),
+    ...(contextUsage ? { contextUsage } : {}),
+    ...(followUps.length ? { followUps } : {}),
   });
 
   const usedTools = () => feed.some((item) => item.kind === "tool") || subagents.length > 0;

@@ -31,6 +31,22 @@ export interface Message {
   /** The reply stopped before it finished (user stop, provider error, or lost connection). */
   interrupted?: boolean;
   subagents?: ChatSubagentRun[];
+  /** Next prompts written from this reply's content; empty for small talk. */
+  followUps?: string[];
+  contextUsage?: ChatContextUsage;
+}
+
+/** How full the model's real context window was for this reply. */
+export interface ChatContextUsage {
+  /** Prompt tokens of the reply's first model call: system prompt, tools, history and the new message. */
+  usedTokens: number;
+  windowTokens: number;
+  /** Largest prompt during the reply's tool loop. */
+  peakTokens?: number;
+  /** "provider" when the model API reported usage, otherwise a character estimate. */
+  source: "provider" | "estimate";
+  windowSource: "provider" | "default";
+  model?: string;
 }
 
 export type ChatSubagentRole = "researcher" | "coder" | "ui-builder" | "verifier" | "critic";
@@ -71,6 +87,8 @@ export interface ChatMessageMeta {
   webSearches?: ChatSearchResults[];
   subagents?: ChatSubagentRun[];
   interrupted?: boolean;
+  followUps?: string[];
+  contextUsage?: ChatContextUsage;
 }
 
 export type SkillGuiArtifact = {
@@ -308,6 +326,11 @@ export type ChatStreamEvent =
   | { type: "subagent_message"; id: string; from: "dione" | ChatSubagentRole; to: "dione" | ChatSubagentRole; text: string }
   | { type: "subagent_done"; id: string; summary: string; elapsedMs: number }
   | { type: "subagent_error"; id: string; error: string; elapsedMs: number }
+  | ({ type: "context_usage" } & ChatContextUsage)
+  /** Sent after `done`; the stream stays open briefly for it. */
+  | { type: "follow_ups"; items: string[] }
+  /** Sent after `done` when the first real task names the conversation. */
+  | { type: "title"; title: string }
   | { type: "done"; response: string }
   | { type: "error"; error: string };
 

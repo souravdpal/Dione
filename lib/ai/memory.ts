@@ -325,6 +325,8 @@ function boundedMeta(meta: ChatMessageMeta | undefined): ChatMessageMeta {
     ...(meta.webSearches?.length ? { webSearches: meta.webSearches.slice(-MAX_META_WEB_SEARCHES).map((search) => ({ ...search, results: search.results.slice(0, 10) })) } : {}),
     ...(meta.subagents?.length ? { subagents: meta.subagents.slice(-8) } : {}),
     ...(meta.interrupted ? { interrupted: true } : {}),
+    ...(meta.followUps?.length ? { followUps: meta.followUps.slice(0, 3).map((item) => String(item).slice(0, 80)) } : {}),
+    ...(meta.contextUsage && Number.isFinite(meta.contextUsage.usedTokens) && Number.isFinite(meta.contextUsage.windowTokens) ? { contextUsage: meta.contextUsage } : {}),
   };
 }
 
@@ -343,7 +345,21 @@ function ensureRpCharacterSessionColumn(db = getDatabase()) {
   // retain the SQLite connection across hot reloads.
   const columns = db.prepare("PRAGMA table_info(chat_sessions)").all() as { name: string }[];
   if (!columns.some((column) => column.name === "rp_character_id")) db.exec("ALTER TABLE chat_sessions ADD COLUMN rp_character_id TEXT");
+  // 'ai' once the first real task named the chat; the browser's first-message title no longer replaces it.
+  if (!columns.some((column) => column.name === "title_source")) db.exec("ALTER TABLE chat_sessions ADD COLUMN title_source TEXT NOT NULL DEFAULT ''");
   return db;
+}
+
+export function conversationHasTaskTitle(userId: number, sessionId: string) {
+  const row = ensureRpCharacterSessionColumn().prepare("SELECT title_source FROM chat_sessions WHERE user_id = ? AND id = ?")
+    .get(userId, sessionId) as { title_source?: string } | undefined;
+  return row?.title_source === "ai";
+}
+
+export function setConversationTaskTitle(userId: number, sessionId: string, title: string) {
+  const info = ensureRpCharacterSessionColumn().prepare("UPDATE chat_sessions SET title = ?, title_source = 'ai' WHERE user_id = ? AND id = ?")
+    .run(title.slice(0, 120), userId, sessionId);
+  return Number(info.changes ?? 0) > 0;
 }
 
 function ensurePlayerHistoryTable(db = getDatabase()) {
@@ -445,7 +461,7 @@ export function appendConversationMessage(input: {
   const save = db.transaction(() => {
     db.prepare(`INSERT INTO chat_sessions (id, user_id, title, mode, mode_isolated, rp_character_id, updated_at)
       VALUES (?, ?, ?, ?, 1, ?, datetime('now'))
-      ON CONFLICT(user_id, id) DO UPDATE SET title = excluded.title,
+      ON CONFLICT(user_id, id) DO UPDATE SET title = CASE WHEN chat_sessions.title_source = 'ai' THEN chat_sessions.title ELSE excluded.title END,
       rp_character_id = COALESCE(chat_sessions.rp_character_id, excluded.rp_character_id), updated_at = excluded.updated_at
       WHERE chat_sessions.mode = excluded.mode AND chat_sessions.mode_isolated = 1`)
       .run(input.sessionId, input.userId, input.title, input.mode, input.rpCharacterId ?? null);
