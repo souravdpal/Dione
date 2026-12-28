@@ -38,6 +38,19 @@ import { readGithubIdentity } from "@/lib/github-identity";
 import { inputDirectory, isUploadedFileId, type UploadedInputFile } from "@/lib/files/user-input";
 import { fetchProviderWithRetry } from "./provider-retry";
 import { DELEGATE_SUBAGENTS_TOOL, parseDelegation, runSubagents, type AgentToolSchema, type SubagentRole } from "./agents/orchestrator";
+import {
+  buildCodeCheckCommand,
+  buildModelReviewMessages,
+  buildRevisionRequest,
+  createTurnEvidence,
+  findReplyIssues,
+  parseCodeCheck,
+  parseModelReview,
+  sanitizeReply,
+  verifiedUrlSet,
+  type CodeCheckResult,
+  type CriticIssue,
+} from "./agents/critic";
 
 type ChatMessage = {
   role: "system" | "user" | "assistant" | "tool";
@@ -1703,173 +1716,279 @@ export async function generateAIResponse(input: {
     });
   };
   const maxToolRounds = Math.max(8, Math.min(24, Math.round(setting.maxToolRounds ?? 16)));
-  const maxToolCalls = maxToolRounds * 3;
+  let toolCallLimit = maxToolRounds * 3;
+  const turnEvidence = createTurnEvidence();
   let previousFailureKey = "";
   let repeatedFailureCount = 0;
   let taskCompletionSummary = "";
   let hasUsedTools = false;
   let lastToolCallFailed = false;
-  for (let round = 0; round < maxToolRounds; round++) {
-    if (input.signal?.aborted) break;
-    input.onEvent?.({ type: "status", message: round === 0 ? "Dione is lining up the next move…" : "Dione is connecting the new result…" });
-    const result = await requestModel({
-      temperature,
-      max_tokens: maxTokens,
-      messages,
-      tools,
-      tool_choice: round === 0 && canRunManageFiles && (hasNonImageUploads || fileIntent) && skillToolTargets.has(initialFileTool)
-        ? { type: "function", function: { name: initialFileTool } }
-        : round === 0 && decisionPlan.needsTranscript && skillToolTargets.has(learnToolName)
-          ? { type: "function", function: { name: learnToolName } }
-          : round === 0 && shouldSearchVideo && skillToolTargets.has(ytVideoTool)
-          ? { type: "function", function: { name: ytVideoTool } }
-          : round === 0 && visualIntent && visualExplainerSkill?.executable && skillToolTargets.has(visualToolName)
-            ? { type: "function", function: { name: visualToolName } }
-            : round === 0 && /\b(?:github|repo|repository|fork|pull\s*request|pr\b|commit|branch)\b|github\.com\//i.test(input.query) && skillToolTargets.has(skillToolName("github", "github_list_repos"))
-              ? { type: "function", function: { name: skillToolName("github", "github_list_repos") } }
-              : "auto",
-    }, input.signal);
-    const answer = result.choices[0]?.message;
-    if (!answer) break;
-    if (!answer.tool_calls?.length) {
-      finalText = (answer.content ?? "").trim();
-      const leakedToolCall = /^\s*\[?\s*(?:skill_[a-z0-9_]+|web_search|search_pc_files|list_pc_files|read_pc_file|save_long_term_memory|search_long_term_memory)\s*\(/i.test(finalText);
-      if (leakedToolCall && round < maxToolRounds - 1) {
-        messages.push({ role: "assistant", content: finalText });
-        messages.push({ role: "user", content: "Do not write tool calls as plain text in brackets. Invoke the real tool call via function calling now, then give your natural reply." });
-        finalText = "";
-        continue;
-      }
-      if (!finalText && round < Math.min(2, maxToolRounds - 1)) {
-        messages.push({ role: "user", content: "Your previous response was empty. Please provide your answer or run the needed tool now." });
-        continue;
-      }
-      // Some providers omit the final marker call despite completing the work.
-      // Finalize a clean tool run here so the UI never offers a false resume.
-      if (finalText && hasUsedTools && !lastToolCallFailed) {
-        const summary = finalText.slice(0, 500) || "Task completed after successful tool work.";
-        const doneId = `task-done-${Date.now()}`;
-        emitEvent({ type: "tool_start", id: doneId, tool: "task_done", label: "Confirming task completion" });
-        setAgentTaskState(userId, conversationId, "completed", summary);
-        emitEvent({ type: "tool_result", id: doneId, tool: "task_done", label: "Task completion confirmed", status: "complete" });
-        emitEvent({ type: "task_state", status: "completed", detail: summary });
-        taskCompletionSummary = summary;
-      }
-      break;
-    }
-    messages.push({ role: "assistant", content: answer.content ?? null, tool_calls: answer.tool_calls });
-    let shouldPivotAfterTools = false;
-    for (const toolCall of answer.tool_calls) {
+  const runToolRounds = async (firstRound: number, lastRound: number) => {
+    for (let round = firstRound; round < lastRound; round++) {
       if (input.signal?.aborted) break;
-      if (totalToolCalls >= maxToolCalls) {
-        messages.push({ role: "tool", tool_call_id: toolCall.id, content: JSON.stringify({ error: "The tool-call limit for this turn was reached. Summarize the results gathered so far." }) });
-        continue;
-      }
-      totalToolCalls++;
-      const args = safeJson(toolCall.function.arguments);
-      const failureKey = `${toolCall.function.name}:${JSON.stringify(args)}`;
-      if (failureKey === previousFailureKey && repeatedFailureCount >= 2) {
-        messages.push({ role: "tool", tool_call_id: toolCall.id, content: JSON.stringify({ error: "This exact tool call has failed twice in a row. Change approach or explain the blocker instead of repeating it." }) });
-        input.onEvent?.({ type: "tool_result", id: toolCall.id, tool: toolCall.function.name, label: "Repeated failed action stopped; Dione will try another approach", status: "error" });
-        continue;
-      }
-      const skillTarget = resolveSkillToolTarget(toolCall.function.name, skillToolTargets);
-      const directImageSkill = skillTarget?.skillId === "web" && skillTarget.functionName === "search_images";
-      const imageSearchTool = toolCall.function.name === "web_search" && args.kind === "images" || directImageSkill;
-      if (imageSearchTool) {
-        imageSearchSubject = typeof args.query === "string" ? args.query.trim() : input.query;
-        imageSearchOutcome = "failed";
-      }
-      const eventTool = skillTarget ? "run_skill" : toolCall.function.name;
-      const label = labelTool(toolCall.function.name, args, skillTarget);
-      input.onEvent?.({ type: "tool_start", id: toolCall.id, tool: eventTool, label });
-      const dispatchedSkillId = toolCall.function.name === "run_skill" && typeof args.skill_id === "string" ? args.skill_id : "";
-      const dispatchedFunctionName = toolCall.function.name === "run_skill" && typeof args.function_name === "string" ? args.function_name : "";
-      const visualFunctionName = skillTarget?.skillId === "visual-explainer" ? skillTarget.functionName : dispatchedFunctionName;
-      const isVisualSkill = skillTarget?.skillId === "visual-explainer" || dispatchedSkillId === "visual-explainer";
-      const unrequestedVisual = isVisualSkill && !unlockAllVisuals && (
-        !visualIntent
-        || visualIntent === "interactive" && visualFunctionName !== "show_interactive"
-        || visualIntent !== "interactive" && visualFunctionName === "show_interactive"
-      );
-      const skillToolAllowed = !unrequestedVisual && skillTarget && skillToolTargets.has(skillToolName(skillTarget.skillId, skillTarget.functionName));
-      const isCrossModeLookup = toolCall.function.name === "search_other_mode_context";
-      const allowed = isCrossModeLookup
-        ? crossModeContextAllowed
-        : !unrequestedVisual && (Boolean(skillToolAllowed) || tools.some((tool) => tool.function.name === toolCall.function.name));
-      const availableTools = tools.map((tool) => tool.function.name).join(", ");
-      const turnText = (answer.content ?? "").trim();
-      const hasVisibleAnswer = Boolean(finalText.trim() || turnText);
-      const hasDeliveredArtifact = persistedArtifacts.some((artifact) => ["html", "jsx", "download", "file", "player"].includes(artifact.kind));
-      const prematureTaskDone = toolCall.function.name === "task_done" && !hasDeliveredArtifact && (
-        !hasVisibleAnswer ||
-        (turnText.length < 180 && /^(?:read|explained|checked|fetched|retrieved|listed|found|looked|completed|done|finished|updated|saved)\b/i.test(turnText))
-      );
-      const toolResult = toolCall.function.name === "task_done" && lastToolCallFailed
-        ? JSON.stringify({ ok: false, error: "The previous tool step failed. Fix it or clearly report the blocker before marking this task complete." })
-        : prematureTaskDone
-          ? JSON.stringify({
-              ok: false,
-              error: "CRITIQUE — You called task_done before actually answering the user in chat. Do NOT only summarize what you did ('Read and explained...'). Check your tool results, verify you directly answered the user's question with the real details/contents/explanation, and write that full response to the user now (without calling task_done).",
-            })
-        : allowed && toolCall.function.name === "delegate_subagents"
-        ? await runDelegation(toolCall, args)
-        : allowed
-        ? await runModelTool(userId, conversationId, mode, toolCall, input.query, emitEvent, setting.playerStoragePath ?? "", sessionFileReferences, skillTarget, {
-            history: promptHistory,
-            rpCharacterId: isRp ? (input.rpCharacterId ?? "") : "",
-            previousSession: previousVisionSession,
-            onSearchId: (sid) => {
-              if (!emittedSearchIds.includes(sid)) emittedSearchIds.push(sid);
-            },
-            }, setting, input.signal)
-        : unrequestedVisual
-          ? JSON.stringify({ error: "No chart, diagram, or interactive visual was requested for this turn. Answer in concise text." })
-        : isCrossModeLookup
-          ? JSON.stringify({ error: "Cross-mode memory is turned off by the user for this message. Answer using only the current mode's memories." })
-          : JSON.stringify({ error: `Unknown or unavailable tool "${toolCall.function.name}". Use an exact name from the available tool list.`, available_tools: availableTools });
-      const parsedResult = safeJson(toolResult);
-      const nestedResult = parsedResult.result && typeof parsedResult.result === "object" ? parsedResult.result as Record<string, unknown> : {};
-      const failureReason = typeof parsedResult.error === "string" ? parsedResult.error : typeof nestedResult.error === "string" ? nestedResult.error : "The skill could not complete the request.";
-      const isError = typeof parsedResult.error === "string" || parsedResult.ok === false || nestedResult.ok === false;
-      hasUsedTools = true;
-      lastToolCallFailed = isError;
-      if (isError) {
-        if (failureKey === previousFailureKey) repeatedFailureCount += 1;
-        else { previousFailureKey = failureKey; repeatedFailureCount = 1; }
-      } else {
-        previousFailureKey = "";
-        repeatedFailureCount = 0;
-      }
-      if (imageSearchTool) {
-        const returnedResults = Array.isArray(parsedResult.results) ? parsedResult.results : Array.isArray(nestedResult.results) ? nestedResult.results : [];
-        imageSearchOutcome = isError ? "failed" : returnedResults.length ? "found" : "empty";
-      }
-      if (toolCall.function.name !== "web_search" && !prematureTaskDone) {
-        input.onEvent?.({ type: "tool_result", id: toolCall.id, tool: eventTool, label: isError ? `${label} failed · ${failureReason.slice(0, 220)}` : label, status: isError ? "error" : "complete" });
-      } else if (prematureTaskDone) {
-        input.onEvent?.({ type: "tool_result", id: toolCall.id, tool: eventTool, label: "Double-checking the reply", status: "complete" });
-      }
-      messages.push({ role: "tool", tool_call_id: toolCall.id, content: toolResult });
-      if (toolCall.function.name === "task_done" && !isError && !prematureTaskDone) {
-        taskCompletionSummary = typeof args.summary === "string" ? args.summary.trim().slice(0, 500) : "Task completed.";
-        break;
-      }
-      if (isError && repeatedFailureCount === 2) shouldPivotAfterTools = true;
-      if (skillTarget?.skillId === "player" && skillTarget.functionName === "play_video" && isError) {
-        playerPlaybackError = failureReason;
-        break;
-      }
-    }
-    if (taskCompletionSummary) {
-      if (!finalText.trim() && (answer.content ?? "").trim()) {
+      input.onEvent?.({ type: "status", message: round === 0 ? "Dione is lining up the next move…" : "Dione is connecting the new result…" });
+      const result = await requestModel({
+        temperature,
+        max_tokens: maxTokens,
+        messages,
+        tools,
+        tool_choice: round === 0 && canRunManageFiles && (hasNonImageUploads || fileIntent) && skillToolTargets.has(initialFileTool)
+          ? { type: "function", function: { name: initialFileTool } }
+          : round === 0 && decisionPlan.needsTranscript && skillToolTargets.has(learnToolName)
+            ? { type: "function", function: { name: learnToolName } }
+            : round === 0 && shouldSearchVideo && skillToolTargets.has(ytVideoTool)
+            ? { type: "function", function: { name: ytVideoTool } }
+            : round === 0 && visualIntent && visualExplainerSkill?.executable && skillToolTargets.has(visualToolName)
+              ? { type: "function", function: { name: visualToolName } }
+              : round === 0 && /\b(?:github|repo|repository|fork|pull\s*request|pr\b|commit|branch)\b|github\.com\//i.test(input.query) && skillToolTargets.has(skillToolName("github", "github_list_repos"))
+                ? { type: "function", function: { name: skillToolName("github", "github_list_repos") } }
+                : "auto",
+      }, input.signal);
+      const answer = result.choices[0]?.message;
+      if (!answer) break;
+      if (!answer.tool_calls?.length) {
         finalText = (answer.content ?? "").trim();
+        const leakedToolCall = /^\s*\[?\s*(?:skill_[a-z0-9_]+|web_search|search_pc_files|list_pc_files|read_pc_file|save_long_term_memory|search_long_term_memory)\s*\(/i.test(finalText);
+        if (leakedToolCall && round < lastRound - 1) {
+          messages.push({ role: "assistant", content: finalText });
+          messages.push({ role: "user", content: "Do not write tool calls as plain text in brackets. Invoke the real tool call via function calling now, then give your natural reply." });
+          finalText = "";
+          continue;
+        }
+        if (!finalText && round < Math.min(firstRound + 2, lastRound - 1)) {
+          messages.push({ role: "user", content: "Your previous response was empty. Please provide your answer or run the needed tool now." });
+          continue;
+        }
+        // Some providers omit the final marker call despite completing the work.
+        // Finalize a clean tool run here so the UI never offers a false resume.
+        if (finalText && hasUsedTools && !lastToolCallFailed) {
+          const summary = finalText.slice(0, 500) || "Task completed after successful tool work.";
+          const doneId = `task-done-${Date.now()}`;
+          emitEvent({ type: "tool_start", id: doneId, tool: "task_done", label: "Confirming task completion" });
+          setAgentTaskState(userId, conversationId, "completed", summary);
+          emitEvent({ type: "tool_result", id: doneId, tool: "task_done", label: "Task completion confirmed", status: "complete" });
+          emitEvent({ type: "task_state", status: "completed", detail: summary });
+          taskCompletionSummary = summary;
+        }
+        break;
       }
-      if (!finalText.trim()) finalText = taskCompletionSummary;
-      break;
+      messages.push({ role: "assistant", content: answer.content ?? null, tool_calls: answer.tool_calls });
+      let shouldPivotAfterTools = false;
+      for (const toolCall of answer.tool_calls) {
+        if (input.signal?.aborted) break;
+        if (totalToolCalls >= toolCallLimit) {
+          messages.push({ role: "tool", tool_call_id: toolCall.id, content: JSON.stringify({ error: "The tool-call limit for this turn was reached. Summarize the results gathered so far." }) });
+          continue;
+        }
+        totalToolCalls++;
+        const args = safeJson(toolCall.function.arguments);
+        const failureKey = `${toolCall.function.name}:${JSON.stringify(args)}`;
+        if (failureKey === previousFailureKey && repeatedFailureCount >= 2) {
+          messages.push({ role: "tool", tool_call_id: toolCall.id, content: JSON.stringify({ error: "This exact tool call has failed twice in a row. Change approach or explain the blocker instead of repeating it." }) });
+          input.onEvent?.({ type: "tool_result", id: toolCall.id, tool: toolCall.function.name, label: "Repeated failed action stopped; Dione will try another approach", status: "error" });
+          continue;
+        }
+        const skillTarget = resolveSkillToolTarget(toolCall.function.name, skillToolTargets);
+        const directImageSkill = skillTarget?.skillId === "web" && skillTarget.functionName === "search_images";
+        const imageSearchTool = toolCall.function.name === "web_search" && args.kind === "images" || directImageSkill;
+        if (imageSearchTool) {
+          imageSearchSubject = typeof args.query === "string" ? args.query.trim() : input.query;
+          imageSearchOutcome = "failed";
+        }
+        const eventTool = skillTarget ? "run_skill" : toolCall.function.name;
+        const label = labelTool(toolCall.function.name, args, skillTarget);
+        input.onEvent?.({ type: "tool_start", id: toolCall.id, tool: eventTool, label });
+        const dispatchedSkillId = toolCall.function.name === "run_skill" && typeof args.skill_id === "string" ? args.skill_id : "";
+        const dispatchedFunctionName = toolCall.function.name === "run_skill" && typeof args.function_name === "string" ? args.function_name : "";
+        const visualFunctionName = skillTarget?.skillId === "visual-explainer" ? skillTarget.functionName : dispatchedFunctionName;
+        const isVisualSkill = skillTarget?.skillId === "visual-explainer" || dispatchedSkillId === "visual-explainer";
+        const unrequestedVisual = isVisualSkill && !unlockAllVisuals && (
+          !visualIntent
+          || visualIntent === "interactive" && visualFunctionName !== "show_interactive"
+          || visualIntent !== "interactive" && visualFunctionName === "show_interactive"
+        );
+        const skillToolAllowed = !unrequestedVisual && skillTarget && skillToolTargets.has(skillToolName(skillTarget.skillId, skillTarget.functionName));
+        const isCrossModeLookup = toolCall.function.name === "search_other_mode_context";
+        const allowed = isCrossModeLookup
+          ? crossModeContextAllowed
+          : !unrequestedVisual && (Boolean(skillToolAllowed) || tools.some((tool) => tool.function.name === toolCall.function.name));
+        const availableTools = tools.map((tool) => tool.function.name).join(", ");
+        const turnText = (answer.content ?? "").trim();
+        const hasVisibleAnswer = Boolean(finalText.trim() || turnText);
+        const hasDeliveredArtifact = persistedArtifacts.some((artifact) => ["html", "jsx", "download", "file", "player"].includes(artifact.kind));
+        const prematureTaskDone = toolCall.function.name === "task_done" && !hasDeliveredArtifact && (
+          !hasVisibleAnswer ||
+          (turnText.length < 180 && /^(?:read|explained|checked|fetched|retrieved|listed|found|looked|completed|done|finished|updated|saved)\b/i.test(turnText))
+        );
+        const toolResult = toolCall.function.name === "task_done" && lastToolCallFailed
+          ? JSON.stringify({ ok: false, error: "The previous tool step failed. Fix it or clearly report the blocker before marking this task complete." })
+          : prematureTaskDone
+            ? JSON.stringify({
+                ok: false,
+                error: "CRITIQUE — You called task_done before actually answering the user in chat. Do NOT only summarize what you did ('Read and explained...'). Check your tool results, verify you directly answered the user's question with the real details/contents/explanation, and write that full response to the user now (without calling task_done).",
+              })
+          : allowed && toolCall.function.name === "delegate_subagents"
+          ? await runDelegation(toolCall, args)
+          : allowed
+          ? await runModelTool(userId, conversationId, mode, toolCall, input.query, emitEvent, setting.playerStoragePath ?? "", sessionFileReferences, skillTarget, {
+              history: promptHistory,
+              rpCharacterId: isRp ? (input.rpCharacterId ?? "") : "",
+              previousSession: previousVisionSession,
+              onSearchId: (sid) => {
+                if (!emittedSearchIds.includes(sid)) emittedSearchIds.push(sid);
+              },
+              }, setting, input.signal)
+          : unrequestedVisual
+            ? JSON.stringify({ error: "No chart, diagram, or interactive visual was requested for this turn. Answer in concise text." })
+          : isCrossModeLookup
+            ? JSON.stringify({ error: "Cross-mode memory is turned off by the user for this message. Answer using only the current mode's memories." })
+            : JSON.stringify({ error: `Unknown or unavailable tool "${toolCall.function.name}". Use an exact name from the available tool list.`, available_tools: availableTools });
+        const parsedResult = safeJson(toolResult);
+        const nestedResult = parsedResult.result && typeof parsedResult.result === "object" ? parsedResult.result as Record<string, unknown> : {};
+        const failureReason = typeof parsedResult.error === "string" ? parsedResult.error : typeof nestedResult.error === "string" ? nestedResult.error : "The skill could not complete the request.";
+        const isError = typeof parsedResult.error === "string" || parsedResult.ok === false || nestedResult.ok === false;
+        hasUsedTools = true;
+        lastToolCallFailed = isError;
+        const evidenceArgs = toolCall.function.name === "run_skill"
+          ? (args.arguments && typeof args.arguments === "object" && !Array.isArray(args.arguments) ? args.arguments as Record<string, unknown> : safeJson(String(args.arguments ?? "{}")))
+          : args;
+        turnEvidence.record({
+          tool: toolCall.function.name,
+          skillId: skillTarget?.skillId ?? (dispatchedSkillId || undefined),
+          functionName: skillTarget?.functionName ?? (dispatchedFunctionName || undefined),
+          args: evidenceArgs,
+          result: { ...parsedResult, ...nestedResult },
+          isError,
+        });
+        if (isError) {
+          if (failureKey === previousFailureKey) repeatedFailureCount += 1;
+          else { previousFailureKey = failureKey; repeatedFailureCount = 1; }
+        } else {
+          previousFailureKey = "";
+          repeatedFailureCount = 0;
+        }
+        if (imageSearchTool) {
+          const returnedResults = Array.isArray(parsedResult.results) ? parsedResult.results : Array.isArray(nestedResult.results) ? nestedResult.results : [];
+          imageSearchOutcome = isError ? "failed" : returnedResults.length ? "found" : "empty";
+        }
+        if (toolCall.function.name !== "web_search" && !prematureTaskDone) {
+          input.onEvent?.({ type: "tool_result", id: toolCall.id, tool: eventTool, label: isError ? `${label} failed · ${failureReason.slice(0, 220)}` : label, status: isError ? "error" : "complete" });
+        } else if (prematureTaskDone) {
+          input.onEvent?.({ type: "tool_result", id: toolCall.id, tool: eventTool, label: "Double-checking the reply", status: "complete" });
+        }
+        messages.push({ role: "tool", tool_call_id: toolCall.id, content: toolResult });
+        if (toolCall.function.name === "task_done" && !isError && !prematureTaskDone) {
+          taskCompletionSummary = typeof args.summary === "string" ? args.summary.trim().slice(0, 500) : "Task completed.";
+          break;
+        }
+        if (isError && repeatedFailureCount === 2) shouldPivotAfterTools = true;
+        if (skillTarget?.skillId === "player" && skillTarget.functionName === "play_video" && isError) {
+          playerPlaybackError = failureReason;
+          break;
+        }
+      }
+      if (taskCompletionSummary) {
+        if (!finalText.trim() && (answer.content ?? "").trim()) {
+          finalText = (answer.content ?? "").trim();
+        }
+        if (!finalText.trim()) finalText = taskCompletionSummary;
+        break;
+      }
+      if (shouldPivotAfterTools) messages.push({ role: "user", content: "That exact tool call failed twice. Do not repeat it; inspect the error and use a different approach or state the specific blocker." });
+      if (playerPlaybackError) break;
     }
-    if (shouldPivotAfterTools) messages.push({ role: "user", content: "That exact tool call failed twice. Do not repeat it; inspect the error and use a different approach or state the specific blocker." });
-    if (playerPlaybackError) break;
+  };
+  await runToolRounds(0, maxToolRounds);
+
+  const groundedTurn = turnEvidence.usedWebTools || (input.mode === "live" && Boolean(webSearchContext));
+  const currentVerifiedUrls = () => verifiedUrlSet([
+    ...messages.flatMap((message) => message.role === "tool" && typeof message.content === "string" ? [message.content] : []),
+    webSearchContext,
+    visionActionContext,
+    input.query,
+    ...promptHistory.map((message) => message.content),
+  ]);
+  const runWorkspaceCheck = async (command: string): Promise<CodeCheckResult | undefined> => {
+    const checkTool = skillToolName("manage-files", "run_shell");
+    const checkTarget = resolveSkillToolTarget(checkTool, skillToolTargets);
+    if (!checkTarget) return undefined;
+    const raw = await runModelTool(userId, conversationId, mode, {
+      id: `critic-check-${Date.now()}`,
+      type: "function",
+      function: { name: checkTool, arguments: JSON.stringify({ command, timeout_seconds: 150, max_output_chars: 4000 }) },
+    }, input.query, emitEvent, setting.playerStoragePath ?? "", sessionFileReferences, checkTarget, {
+      history: promptHistory,
+      rpCharacterId: "",
+      previousSession: previousVisionSession,
+    }, setting, input.signal);
+    const parsed = safeJson(raw);
+    return parseCodeCheck(parsed.result && typeof parsed.result === "object" ? parsed.result as Record<string, unknown> : parsed);
+  };
+  const criticSignal = (ms: number) => input.signal ? AbortSignal.any([input.signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
+  const runAnswerCritic = async () => {
+    const pendingChanges = mode === "coding" && canRunManageFiles ? turnEvidence.uncheckedChanges() : [];
+    const checkCommand = pendingChanges.length ? buildCodeCheckCommand(pendingChanges) : null;
+    const reviewWithModel = groundedTurn || turnEvidence.charts.length > 0;
+    if (!checkCommand && !reviewWithModel) return;
+    const criticId = `answer-critic-${Date.now()}`;
+    emitEvent({ type: "tool_start", id: criticId, tool: "answer_critic", label: checkCommand ? "Checking the code and the answer" : "Checking the answer against the sources" });
+    const evidenceText = [
+      webSearchContext,
+      ...messages.flatMap((message) => message.role === "tool" && typeof message.content === "string" ? [message.content.slice(0, 6000)] : []),
+    ].filter(Boolean).join("\n\n").slice(-20_000);
+    const codeCheck = checkCommand ? await runWorkspaceCheck(checkCommand) : undefined;
+    const issues: CriticIssue[] = findReplyIssues({
+      reply: finalText,
+      verifiedUrls: currentVerifiedUrls(),
+      checkLinks: groundedTurn,
+      usedWebTools: groundedTurn,
+      charts: turnEvidence.charts,
+      evidenceText,
+      codeCheck,
+    });
+    if (reviewWithModel && finalText.length >= 300 && !input.signal?.aborted) {
+      try {
+        const review = await requestModel({ temperature: 0, max_tokens: 600, messages: buildModelReviewMessages({ userRequest: input.query, reply: finalText, evidenceText, charts: turnEvidence.charts }) }, criticSignal(30_000));
+        const reported = parseModelReview(review.choices[0]?.message?.content ?? "");
+        issues.push(...reported.filter((issue) => !issues.some((existing) => existing.kind === issue.kind && existing.kind === "meta_summary")));
+      } catch {
+        // A failed review leaves the answer as written; deterministic cleanup still runs.
+      }
+    }
+    if (!issues.length || input.signal?.aborted) {
+      emitEvent({ type: "tool_result", id: criticId, tool: "answer_critic", label: codeCheck && !codeCheck.skipped ? "Code check passed · answer looks grounded" : "Answer checked · no issues found", status: "complete" });
+      return;
+    }
+    // One correction pass. A failing code check needs tools to fix; other findings are a text rewrite.
+    const critique = buildRevisionRequest(issues);
+    const priorText = finalText;
+    if (issues.some((issue) => issue.kind === "code_check")) {
+      messages.push({ role: "assistant", content: finalText });
+      messages.push({ role: "user", content: `${critique}\nFix the failing check with the workspace tools, re-run the check, then give your final answer and report the check result honestly.` });
+      finalText = "";
+      taskCompletionSummary = "";
+      toolCallLimit = totalToolCalls + 18;
+      await runToolRounds(maxToolRounds, maxToolRounds + 6);
+      if (!finalText.trim()) finalText = priorText;
+      const stillPending = turnEvidence.uncheckedChanges();
+      const recheckCommand = stillPending.length ? buildCodeCheckCommand(stillPending) : null;
+      const recheck = recheckCommand && !input.signal?.aborted ? await runWorkspaceCheck(recheckCommand) : undefined;
+      if (recheck && !recheck.ok && !recheck.skipped) {
+        finalText = `${finalText.trim()}\n\nThe workspace check still fails after one fix attempt:\n\`\`\`\n${recheck.output.slice(0, 1500)}\n\`\`\``;
+      }
+    } else {
+      try {
+        const revision = await requestModel({ temperature: 0.2, max_tokens: maxTokens, messages: [...messages, { role: "assistant", content: finalText }, { role: "user", content: critique }] }, criticSignal(45_000));
+        const revised = revision.choices[0]?.message;
+        if (revised?.content?.trim() && !revised.tool_calls?.length) finalText = revised.content.trim();
+      } catch {
+        finalText = priorText;
+      }
+    }
+    emitEvent({ type: "tool_result", id: criticId, tool: "answer_critic", label: `Answer revised · ${issues.length} ${issues.length === 1 ? "issue" : "issues"} addressed`, status: "complete" });
+  };
+  if (!input.signal?.aborted && !playerPlaybackError && finalText.trim() && !isRp && input.mode !== "chess") {
+    await runAnswerCritic();
   }
 
   const emittedVisualArtifact = persistedArtifacts.some((artifact) => artifact.kind === "html" || artifact.kind === "jsx");
@@ -1908,6 +2027,12 @@ export async function generateAIResponse(input: {
     }
   }
   if (input.signal?.aborted) throw input.signal.reason ?? new DOMException("The client stopped generation.", "AbortError");
+  const sanitized = sanitizeReply(finalText, {
+    galleryAttached: automaticImageGalleryShown || emittedSearchIds.length > 0 || imageSearchOutcome === "found",
+    verifiedUrls: groundedTurn ? currentVerifiedUrls() : new Set<string>(),
+    checkLinks: groundedTurn,
+  });
+  if (sanitized) finalText = sanitized;
   const assistantMessageId = appendConversationMessage({ userId, sessionId: conversationId, role: "assistant", content: finalText, title, mode: input.mode, artifacts: persistedArtifacts, rpCharacterId: input.rpCharacterId });
   for (const searchId of emittedSearchIds) {
     linkVisionSearchToMessage(userId, conversationId, searchId, assistantMessageId);

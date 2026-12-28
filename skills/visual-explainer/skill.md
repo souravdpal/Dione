@@ -24,7 +24,7 @@ Call the exact tool name shown in the tool list: `skill_visual_explainer_show_ch
    - Use `skill_visual_explainer_show_interactive` only when the user requests a quiz, choice, or form and Dione needs their response in the same chat turn. Never use it for decorative information cards.
 
 ## Function: show_chart
-Render an interactive chart with Bar/Line/Area/Donut toggles, hover tooltips, and a point scroller. Required: `title`, `labels` (array of strings), `values` (array of numbers). Optional: `chart_type` (`"bar"`, `"line"`, `"area"`, `"donut"`), `x_label`, `y_label`, `subtitle`.
+Render an interactive chart with Bar/Line/Area/Donut toggles, hover tooltips, and a point scroller. Required: `title`, `labels` (array of strings), `values` (array of numbers). Optional: `chart_type` (`"bar"`, `"line"`, `"area"`, `"donut"`; `"pie"`/`"doughnut"` mean donut), `x_label`, `y_label`, `subtitle`. A donut request falls back to a bar chart, with a note in the subtitle, unless the values are parts of one whole (percentages summing to about 100, or non-percentage counts).
 
 ## Function: show_html
 Render a complete standalone interactive HTML/CSS/SVG/JS document inside Dione's sandboxed visual card. Required: `document`. Optional: `title` and `height` in pixels (`160`–`760`).

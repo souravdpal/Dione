@@ -51,10 +51,11 @@ def show_chart(
         and not any(re.search(r"\b(?:current|target|actual|goal|forecast|baseline)\b", label, re.I) for label in clean_labels)
         and (
             (95.0 <= total_val <= 105.0)
-            or ("%" not in str(y_label or "") and "%" not in str(subtitle or "") and max_val > 100.0)
+            or (not any("%" in str(text or "") or "percent" in str(text or "").lower() for text in (title, y_label, subtitle)) and max_val > 100.0)
         )
     )
     mode = chart_type.strip().lower() if isinstance(chart_type, str) else "bar"
+    mode = {"pie": "donut", "doughnut": "donut", "column": "bar", "histogram": "bar"}.get(mode, mode)
     if mode not in {"bar", "line", "area", "donut"}:
         mode = "bar"
     if mode == "donut" and not is_part_to_whole:
