@@ -92,6 +92,26 @@ export function AppSettingsPanel({ onSaved }: { onSaved?: (message: string) => v
     setStatus(null);
   };
 
+  const setHostAccess = async (enabled: boolean) => {
+    update("hostPcAccess", enabled);
+    setStatus({ tone: "busy", text: enabled ? "Turning on computer access…" : "Turning off computer access…" });
+    try {
+      const body: AppSettingsUpdate = { hostPcAccess: enabled };
+      const r = await fetch("/api/settings/app", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const view = (await r.json().catch(() => ({}))) as AppSettingsView;
+      if (!r.ok || !view.ok) throw new Error(view.error || "Could not change computer access.");
+      setData(view);
+      setDraft((prev) => (prev ? { ...prev, hostPcAccess: view.hostPcAccess } : prev));
+      const text = view.hostPcAccess ? "Computer access is on" : "Computer access is off";
+      setStatus({ tone: "ok", text });
+      onSaved?.(text);
+      setTimeout(() => setStatus((s) => (s?.tone === "ok" ? null : s)), 2500);
+    } catch (error) {
+      update("hostPcAccess", !enabled);
+      setStatus({ tone: "error", text: error instanceof Error ? error.message : "Could not change computer access." });
+    }
+  };
+
   const save = async () => {
     if (!draft) return;
     setStatus({ tone: "busy", text: "Saving…" });
@@ -151,13 +171,13 @@ export function AppSettingsPanel({ onSaved }: { onSaved?: (message: string) => v
     <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void save(); }}>
       {header}
 
-      <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-white/10 bg-black/20 px-3 py-2.5">
-        <input type="checkbox" checked={draft.hostPcAccess} onChange={(e) => update("hostPcAccess", e.target.checked)} className="peer sr-only" />
+      <label className="relative flex cursor-pointer items-start gap-3 rounded-xl border border-white/10 bg-black/20 px-3 py-2.5">
+        <input type="checkbox" checked={draft.hostPcAccess} disabled={status?.tone === "busy"} onChange={(e) => void setHostAccess(e.target.checked)} className="peer sr-only" />
         <span aria-hidden="true" className="relative mt-0.5 h-4 w-7 shrink-0 rounded-full bg-white/15 transition peer-checked:bg-violet-500 peer-focus-visible:ring-2 peer-focus-visible:ring-violet-400 after:absolute after:left-0.5 after:top-0.5 after:h-3 after:w-3 after:rounded-full after:bg-white after:transition peer-checked:after:translate-x-3" />
         <span>
           <span className="block text-xs text-zinc-100">Let my account use this computer</span>
           <span className="block text-[10.5px] text-zinc-500">
-            Turns on the Host PC tools, read-only host folders, and desktop windows for GUI programs you run from the workspace. Only your account ({data.adminEmail}) gets this; other accounts never do.
+            Turns on the Host PC tools, read-only host folders, and desktop windows for GUI programs you run from the workspace. Only your account ({data.adminEmail}) gets this; other accounts never do. Saves as soon as you flip it.
           </span>
         </span>
       </label>
