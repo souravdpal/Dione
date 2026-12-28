@@ -100,6 +100,7 @@ When adding a setting, update all relevant layers: interface type, browser defau
 | Speech/transcription failure | `components/chat/speech.ts`, `VoiceCall.tsx` | `/api/audio/speech`, `/api/audio/transcriptions`, settings, provider endpoint/key |
 | Video resolution/cache/playback | `LocalPlayer.tsx` | `skills/player/skill.py`, `skills/player/server.py`, `/api/player/*`, `playerStoragePath`, `yt-dlp` and JS runtime |
 | RP character or continuity issue | `app/rp/page.tsx`, RP selector in `ChatWorkspace.tsx` | `/api/rp/*`, `memory.ts` character-scoped records, RP mode prompt |
+| Floating Dione helper wrong or silent | `components/brand/DioneBuddy.tsx`, the page's `HelpContext` | `/api/assistant`, `lib/help/guide.ts` (prompt guide and offline answers), `interface/assistant.ts`, user's completion settings |
 | Type or framework/build error | Relevant component/route | `interface/` contracts, installed Next guide, `next.config.ts`, then package scripts |
 
 Useful file groups:
@@ -132,6 +133,7 @@ All handlers are under `app/api/`. Protected routes should authenticate with `ge
 | `/api/skills/preview`, `/interaction`, `/image-create` | Skill Lab execution, interactive skill answers, image generation |
 | `/api/pc`, `/pc/stream`, `/pc/exec`, `/permissions/respond` | Allowed host-folder browsing, range media, command execution, approval response |
 | `/api/rp/characters`, `/rp/settings` | RP character library and RP model settings |
+| `/api/assistant` | Floating helper answers: streams plain text from the user's own completion model, or 409 `offline` so the browser falls back to `lib/help/guide.ts` |
 | `/api/player/progress`, `/player/reopen` | Persist playback progress and reopen a saved player source |
 | `/api/workspace` | Per-user manage-files workspace metadata, logs, and container lifecycle |
 | `/api/workspace/files`, `/terminal`, `/problems` | IDE file tree, read/save/review, streamed shared terminal, and tsc/Python diagnostics |

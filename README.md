@@ -129,6 +129,8 @@ Use `service start`, `stop`, or `restart` to control it, and `service uninstall`
 
 Open **Settings** after signing in to configure the chat model and optional providers. Chat, decision routing, RP, web search, image search/generation, speech, and transcription settings are separate. Provider credentials are stored server-side per account.
 
+Not sure what a setting does? Click the floating Dione orb in the bottom-right corner (or press `?`) and ask. She explains the section you are looking at, notices when you seem stuck, and can jump you to the right place. She answers with your own chat model, or from built-in notes when no model is set up yet or you are not signed in.
+
 - **Authentication:** Nothing to set. Dione generates a 64-character signing secret in `data/config.json` on first start; keep `data/` private and persistent.
 - **This Computer & Admin:** The admin account sets install-wide options here: host PC access for their own account, the Stockfish path, keyed image-search providers (Bing, Google Custom Search, Unsplash, Pexels), an optional CLIP re-ranking endpoint, and which keyless image sources are used.
 - **GitHub:** The admin saves the bot's account token, or GitHub App ID and private key, under **Settings → GitHub Identity**.

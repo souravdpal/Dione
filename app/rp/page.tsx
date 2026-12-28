@@ -1,9 +1,11 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Check, ImagePlus, Loader2, Plus, Save, Settings2, Sparkles, Trash2, X } from "lucide-react";
+import { DioneBuddy, type BuddyNudge } from "@/components/brand/DioneBuddy";
+import type { HelpContext } from "@/interface/assistant";
 
 type Character = { id: string; name: string; tagline: string; persona: string; imageUrl: string; createdAt: string; updatedAt: string };
 type RpSettings = { rpApiKey: string; rpCompletionUrl: string; rpModel: string };
@@ -81,6 +83,35 @@ export default function RpPage() {
 
   const startRp = (character: Character) => { router.push(`/?rpCharacter=${encodeURIComponent(character.id)}`); };
 
+  const helpContext = useMemo<HelpContext>(() => ({
+    page: "rp",
+    topic: "rp",
+    facts: [
+      loading ? "Characters are still loading" : `${characters.length} character${characters.length === 1 ? "" : "s"} created`,
+      `RP model: ${settings.rpModel || "not set"}; RP API key ${settings.rpApiKey.trim() ? "set" : "missing"}`,
+      showSettings ? "The RP settings dialog is open" : showCreator ? (editingId ? "Editing a character" : "Creating a new character") : "Browsing the character list",
+      ...(showCreator ? [`Draft persona length: ${draft.persona.length} characters; picture ${draft.imageUrl ? "added" : "not added"}`] : []),
+      ...(error ? [`Error shown: ${error}`] : []),
+    ],
+    actions: [
+      { id: "rp-settings", label: "RP settings" },
+      { id: "create-character", label: "Create character" },
+    ],
+  }), [loading, characters.length, settings.rpModel, settings.rpApiKey, showSettings, showCreator, editingId, draft.persona.length, draft.imageUrl, error]);
+
+  const nudge = useMemo<BuddyNudge | null>(() => {
+    if (error) return { id: `rp-error:${error}`, text: `Something went wrong: ${error}`, ask: "What does this RP error mean and how do I fix it?" };
+    if (!loading && !settings.rpApiKey.trim()) return { id: "rp-no-key", text: "Roleplay uses its own model and key. Want help setting them up?", ask: "How do I set up the RP model?" };
+    if (!loading && !characters.length) return { id: "rp-empty", text: "No characters yet! I can help you write a great persona.", ask: "How do I write a good character persona?" };
+    return null;
+  }, [error, loading, settings.rpApiKey, characters.length]);
+
+  const onHelpAction = (id: string) => {
+    setError("");
+    if (id === "rp-settings") { setShowSettings(true); setShowCreator(false); }
+    if (id === "create-character") { setEditingId(""); setDraft(emptyCharacter); setShowCreator(true); setShowSettings(false); }
+  };
+
   return <main className="min-h-dvh bg-[#0b0b10] text-zinc-100">
     <div className="mx-auto max-w-6xl px-5 py-7 sm:px-8">
       <header className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-6">
@@ -136,5 +167,6 @@ export default function RpPage() {
         </form>}
       </div>
     </div>}
+    <DioneBuddy context={helpContext} nudge={nudge} onAction={onHelpAction} />
   </main>;
 }

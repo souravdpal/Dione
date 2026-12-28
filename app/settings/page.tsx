@@ -5,7 +5,9 @@ import {
   AlertTriangle, ArrowLeft, AudioLines, Check, Eye, EyeOff, FolderLock, GitBranch, Image as ImageIcon,
   KeyRound, Loader2, Monitor, PlayCircle, Route, Save, Search, ShieldCheck, Sparkles, Type, X, type LucideIcon,
 } from "lucide-react";
+import { DioneBuddy, type BuddyNudge } from "@/components/brand/DioneBuddy";
 import { HinaLogo } from "@/components/brand/HinaLogo";
+import type { HelpContext } from "@/interface/assistant";
 import { AppSettingsPanel } from "@/components/chat/AppSettingsPanel";
 import { FontSettingsPanel } from "@/components/chat/FontSettingsPanel";
 import { GithubSettingsPanel } from "@/components/chat/GithubSettingsPanel";
@@ -140,6 +142,29 @@ function sectionMatches(section: SectionDef, tokens: string[]) {
   return tokens.every((token) => haystack.includes(token));
 }
 
+function hostOf(url: string) {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url ? "invalid URL" : "not set";
+  }
+}
+
+/** What the helper may know about the form: states and choices, never secret values. */
+function settingsFacts(settings: ChatSettings): string[] {
+  const set = (value: string) => (value.trim() ? "set" : "missing");
+  return [
+    `Main API key: ${set(settings.apiKey)}; endpoint host: ${hostOf(settings.completionUrl)}; model: ${settings.model || "not set"}; fallback model: ${settings.fallbackModel || "none"}`,
+    `Temperature ${settings.temperature}, max tokens ${settings.maxTokens}, system prompt ${settings.systemPrompt.trim() ? "written" : "empty"}`,
+    `Decision router: ${settings.decisionApiUrl && settings.decisionModel ? `dedicated (${settings.decisionModel})` : "uses main model"}`,
+    `RP: key ${set(settings.rpApiKey)}, model ${settings.rpModel || "not set"}; persona ${settings.personaPrompt.length} characters`,
+    `Video cache folder: ${settings.playerStoragePath ? "set" : "not set (playback off)"}; read-only host folders: ${settings.hostReadonlyPaths.length}`,
+    `Search: ${settings.searchProvider === "custom" ? "custom endpoint" : "built-in"}, ${settings.searchMaxResults} results; image creation key ${set(settings.imageApiKey)}, model ${settings.imageModel}`,
+    `Speech: ${settings.speechProvider}${settings.speechProvider === "browser" ? "" : `, key ${set(settings.speechApiKey)}`}; transcription key ${set(settings.transcriptionApiKey)}; read replies aloud ${settings.autoSpeak ? "on" : "off"}`,
+    `Sandbox network ${settings.sandboxNetworkPolicy}; permission prompts ${settings.permissionMode}; max tool rounds ${settings.maxToolRounds}; verify code ${settings.autoVerifyCode ? "on" : "off"}`,
+  ];
+}
+
 function settingsWithPaths(settings: ChatSettings, pathsText: string): ChatSettings {
   return { ...settings, hostReadonlyPaths: pathsText.split("\n").map((s) => s.trim()).filter(Boolean).slice(0, 10) };
 }
@@ -156,6 +181,8 @@ export default function SettingsPage() {
   const [toast, setToast] = useState("");
   const [clearingVision, setClearingVision] = useState(false);
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const jumpTimes = useRef<number[]>([]);
+  const [eventNudge, setEventNudge] = useState<BuddyNudge | null>(null);
 
   const draft = useMemo(() => settingsWithPaths(settings, pathsText), [settings, pathsText]);
   const dirty = loaded && JSON.stringify(draft) !== savedSnapshot;
@@ -251,6 +278,12 @@ export default function SettingsPage() {
   }, [visibleSections, loaded]);
 
   const jumpTo = (id: SectionId) => {
+    const now = Date.now();
+    jumpTimes.current = [...jumpTimes.current.filter((t) => now - t < 15_000), now];
+    if (jumpTimes.current.length >= 4) {
+      jumpTimes.current = [];
+      setEventNudge({ id: "hopping", text: "Looking for something? Tell me what you want to do and I'll take you straight there.", ask: "I'm looking for a setting. Where is it?" });
+    }
     setActiveSection(id);
     window.history.replaceState(null, "", `/settings#${id}`);
     document.getElementById(`section-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -269,6 +302,38 @@ export default function SettingsPage() {
   };
 
   const section = (id: SectionId) => SECTIONS.find((s) => s.id === id)!;
+
+  useEffect(() => {
+    if (!dirty) return;
+    const timer = window.setTimeout(() => setEventNudge({ id: "unsaved", text: "You have unsaved changes. Press Save (or Ctrl+S) so they stick. Want me to check them first?", ask: "Is my setup OK before I save?" }), 45_000);
+    return () => window.clearTimeout(timer);
+  }, [dirty]);
+
+  const helpContext = useMemo<HelpContext>(() => {
+    const current = SECTIONS.find((s) => s.id === activeSection);
+    return {
+      page: "settings",
+      topic: activeSection,
+      facts: [
+        `Viewing section: ${current?.label ?? activeSection}`,
+        ...(loaded ? settingsFacts(draft) : ["Settings are still loading"]),
+        dirty ? "There are unsaved changes" : "Everything is saved",
+        ...(saveState.tone === "error" ? [`Last save failed: ${saveState.message}`] : []),
+        ...(loadError ? [`Settings failed to load: ${loadError}`] : []),
+        ...(query.trim() ? [`Settings search box: "${query.trim()}" (${visibleSections.length} sections match)`] : []),
+      ],
+      actions: SECTIONS.map((s) => ({ id: s.id, label: s.label })),
+    };
+  }, [activeSection, loaded, draft, dirty, saveState, loadError, query, visibleSections.length]);
+
+  const nudge = useMemo<BuddyNudge | null>(() => {
+    if (loadError) return { id: "load-error", text: "I couldn't load your settings. Usually signing in again fixes it.", ask: "Why can't my settings load?" };
+    if (saveState.tone === "error") return { id: `save-error:${saveState.message}`, text: `Saving didn't work: ${saveState.message}`, ask: "Why did saving fail and how do I fix it?" };
+    if (eventNudge) return eventNudge;
+    if (tokens.length && !visibleSections.length) return { id: `search:${tokens.join(" ")}`, text: `I couldn't find "${query.trim()}". Tell me what you're trying to do and I'll point you to it.`, ask: `Where do I set ${query.trim()}?` };
+    if (loaded && !settings.apiKey.trim()) return { id: "no-key", text: "First things first: I need an API key and a model to think. Want me to walk you through it?", ask: "How do I connect my first model?" };
+    return null;
+  }, [loadError, saveState, eventNudge, tokens, visibleSections.length, query, loaded, settings.apiKey]);
 
   return (
     <div className="min-h-screen bg-[#07070c] pb-28 text-zinc-100">
@@ -639,6 +704,8 @@ export default function SettingsPage() {
           </button>
         </div>
       )}
+
+      <DioneBuddy context={helpContext} nudge={nudge} onAction={(id) => jumpTo(id as SectionId)} />
 
       {toast && !dirty && (
         <div role="status" className="fixed bottom-4 left-1/2 z-30 inline-flex -translate-x-1/2 items-center gap-2 rounded-2xl border border-emerald-400/30 bg-[#0d0d16]/95 px-4 py-2.5 text-xs text-emerald-100 shadow-2xl backdrop-blur-xl">
