@@ -246,12 +246,13 @@ export async function searchForUser(
   };
 
   const runDdg = async (q: string) => {
+    // Passing the owner gives the skill a per-user output folder, which holds its 10-minute result cache.
     const raw = await runSkillFunction("live", "web", "search_text", {
       query: q.slice(0, 256),
       max_results: limit,
       safesearch: "moderate",
       backend: "all",
-    });
+    }, undefined, "", userId);
     const bridge = JSON.parse(raw) as Record<string, unknown>;
     if (bridge.ok !== true) throw new Error(typeof bridge.error === "string" ? bridge.error : "The DDG skill bridge could not run the search function.");
     if (!bridge.result || typeof bridge.result !== "object") throw new Error("The DDG search skill returned an empty result.");

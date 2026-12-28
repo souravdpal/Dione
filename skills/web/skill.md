@@ -4,7 +4,7 @@ description: Search the web across metasearch engines, find images/news/videos/b
 mode: all
 ---
 
-Use this skill when a query needs live web results, image URLs, recent news, videos, book metadata, or a focused excerpt from a page. Search queries are capped at 256 characters and search result counts at 90. Image search defaults to a multi-engine backend (`all`, including Bing) for broader results. When a source page is relevant, call `fetch_site` with the URL and a short `focus` question; it returns selected text rather than the full page. For large image requests, preserve the user's subject and qualifiers and pass their requested count (up to 90) to `search_images`.
+Use this skill when a query needs live web results, image URLs, recent news, videos, book metadata, or a focused excerpt from a page. Search queries are capped at 256 characters and search result counts at 90. `search_text` queries several engines in parallel (DuckDuckGo, Brave, Mojeek, Yahoo, Startpage, DuckDuckGo HTML, and the Wikipedia API), merges duplicate pages, prefers recent and authoritative sources, and caches results for 10 minutes. Results are compact; answer with their facts and link them as `[Title](exact_url)`. Image search defaults to a multi-engine backend (`all`, including Bing) for broader results. When a source page is relevant, call `fetch_site` with the URL and a short `focus` question; it returns selected text rather than the full page. For large image requests, preserve the user's subject and qualifiers and pass their requested count (up to 90) to `search_images`.
 
 ## Function: search_text
 Search the web for text results containing titles, URLs, and snippets.
@@ -12,12 +12,12 @@ Search the web for text results containing titles, URLs, and snippets.
 Arguments:
 - `query` (string): search query, up to 256 characters.
 - `max_results` (integer, optional): number of results between 1 and 90 (default: `10`).
-- `region` (string, optional): region code such as `wt-wt`, `us-en`, or `in-en` (default: `"wt-wt"`).
+- `region` (string, optional): region code such as `wt-wt`, `us-en`, or `in-en` (default: `"us-en"`).
 - `safesearch` (string, optional): filter level (`"on"`, `"moderate"`, `"off"`, default: `"moderate"`).
 - `timelimit` (string or null, optional): recency filter (`"d"`, `"w"`, `"m"`, `"y"`, default: `null`).
-- `backend` (string, optional): search backend (`"auto"`, `"all"`, `"bing"`, `"duckduckgo"`, `"google"`, `"brave"`, `"yahoo"`, `"yandex"`, default: `"all"`).
+- `backend` (string, optional): `"all"` or `"auto"` fans out across every engine; a single engine is `"duckduckgo"`, `"brave"`, `"mojeek"`, `"yahoo"`, `"startpage"`, or `"wikipedia"` (default: `"all"`).
 
-Returns: an object with `ok`, `query`, `count`, and `results` (`title`, `url`, `snippet`), or an error.
+Returns: an object with `ok`, `query`, `count`, optional `cached`, and `results` (`title`, `url`, `domain`, `snippet` of up to 260 characters), or an error. At most three results come from one domain.
 
 ## Function: search_images
 Search for direct full-resolution image URLs and image metadata.
@@ -44,7 +44,7 @@ Arguments:
 - `max_chars` (integer, optional): returned extract character cap from 500 to 8,000 (default: `4000`).
 - `max_links` (integer, optional): page links to include from 0 to 20 (default: `8`).
 
-Returns: an object with `ok`, final `url`, `title`, selected `extracts`, bounded `links`, character count, and truncation status, or an error.
+Returns: an object with `ok`, final `url`, `title`, the page's `published`/`modified` dates, `site_name`, and `description` when it declares them, selected `extracts`, bounded `links`, character count, and truncation status, or an error.
 
 ## Function: search_news
 Search recent news articles with source, date, URL, and summary.

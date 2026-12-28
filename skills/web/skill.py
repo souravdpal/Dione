@@ -13,7 +13,7 @@ from ddgs import DDGS
 
 ALLOWED_SAFESEARCH = {"on", "moderate", "off"}
 ALLOWED_TIMELIMIT = {"d", "w", "m", "y"}
-ALLOWED_BACKENDS = {"auto", "all", "bing", "duckduckgo", "google", "brave", "yahoo", "yandex"}
+TEXT_BACKENDS = {"auto", "all", "duckduckgo", "brave", "mojeek", "yahoo", "startpage", "wikipedia"}
 ALLOWED_IMAGE_SIZES = {"Small", "Medium", "Large", "Wallpaper"}
 ALLOWED_IMAGE_TYPES = {"photo", "clipart", "gif", "transparent", "line"}
 ALLOWED_IMAGE_LAYOUTS = {"Square", "Tall", "Wide"}
@@ -37,33 +37,51 @@ def _validate_common(query: str, max_results: int, safesearch: str, timelimit: s
 
 import concurrent.futures as _cf
 import datetime as _dt
+import json as _json
+import os as _os
 import re as _re
 import time as _time
 import urllib.parse as _up
+from pathlib import Path as _Path
+
 import requests as _req
 from lxml import html as _lhtml
 
-_SEARCH_CACHE: dict[str, tuple[float, list[dict]]] = {}
-_CACHE_TTL = 600.0  # 10 min in-memory cache (zero temp files on disk)
+# ddgs text engines fanned out for backend "all"/"auto". Each runs as its own request so one
+# slow or blocked engine cannot hold back the rest.
+_TEXT_ENGINES = ("duckduckgo", "brave", "mojeek", "yahoo", "startpage")
+_FANOUT_DEADLINE = 9.0
+_CACHE_TTL = 600.0
+_CACHE_MAX_ENTRIES = 80
+_CACHE_FILE = "search-cache.json"
 _AUTH_DOMAINS = (
     "wikipedia.org", "github.com", "stackoverflow.com", "developer.mozilla.org",
     "python.org", "tiobe.com", "pypl.github.io", "reuters.com", "apnews.com",
     "bbc.com", "bbc.co.uk", "arxiv.org", "npmjs.com", "pypi.org", "docs.",
+    "nature.com", "who.int", "worldbank.org", "statista.com", "ourworldindata.org",
+)
+_LOW_QUALITY_DOMAINS = (
+    "pinterest.", "facebook.com", "instagram.com", "tiktok.com", "quora.com",
+    "answers.com", "scribd.com", "coursehero.com", "slideshare.net", "msn.com",
 )
 _RECENCY_HINT = _re.compile(
     r"\b(latest|current|today|now|recent|most|top|best|ranking|index|graph|stats|percentage|price|version|release|news|trend|202[0-9])\b",
     _re.I,
 )
 _UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36"}
+# Wikimedia rejects browser-like agents without contact details (HTTP 403).
+_WIKI_UA = {"User-Agent": "DioneAssistant/1.0 (self-hosted research assistant; https://www.mediawiki.org/wiki/API:Etiquette)"}
+
 
 def _canon_url(url: str) -> str:
     try:
         u = _up.urlsplit(url.strip())
         q = [(k, v) for k, v in _up.parse_qsl(u.query) if not k.lower().startswith(("utm_", "ref", "fbclid", "gclid"))]
-        host = u.netloc.lower().removeprefix("www.")
-        return _up.urlunsplit((u.scheme.lower() or "https", host, u.path.rstrip("/"), _up.urlencode(q), ""))
+        host = u.netloc.lower().removeprefix("www.").removeprefix("m.")
+        return _up.urlunsplit(("https", host, u.path.rstrip("/") or "/", _up.urlencode(sorted(q)), ""))
     except Exception:
         return url.strip()
+
 
 def _domain_of(url: str) -> str:
     try:
@@ -71,22 +89,66 @@ def _domain_of(url: str) -> str:
     except Exception:
         return ""
 
+
+def _cache_path() -> _Path | None:
+    """Per-user cache inside the skill output folder; each call is a new process, so memory cannot hold it."""
+    base = _os.environ.get("HINA_OUTPUT_DIR", "").strip()
+    return _Path(base) / _CACHE_FILE if base else None
+
+
+def _cache_load() -> dict:
+    path = _cache_path()
+    if not path or not path.is_file():
+        return {}
+    try:
+        data = _json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    now = _time.time()
+    return {k: v for k, v in data.items() if isinstance(v, list) and len(v) == 2 and now - float(v[0]) < _CACHE_TTL} if isinstance(data, dict) else {}
+
+
+def _cache_get(key: str) -> list[dict] | None:
+    entry = _cache_load().get(key)
+    return entry[1] if entry else None
+
+
+def _cache_put(key: str, results: list[dict]) -> None:
+    path = _cache_path()
+    if not path:
+        return
+    try:
+        entries = _cache_load()
+        entries[key] = [_time.time(), results]
+        newest = dict(sorted(entries.items(), key=lambda item: item[1][0], reverse=True)[:_CACHE_MAX_ENTRIES])
+        tmp = path.with_suffix(f".{_os.getpid()}.tmp")
+        tmp.write_text(_json.dumps(newest, ensure_ascii=False), encoding="utf-8")
+        _os.chmod(tmp, 0o600)
+        _os.replace(tmp, path)
+    except Exception:
+        pass
+
+
 def _run_ddgs(q: str, region: str, safe: str, time_cap: str | None, limit: int, backend: str) -> list[dict]:
     try:
-        with DDGS() as ddgs:
+        with DDGS(timeout=6) as ddgs:
             raw = list(ddgs.text(query=q, region=region, safesearch=safe, timelimit=time_cap, max_results=limit, backend=backend))
-        return [{"title": str(x.get("title", "")), "url": str(x.get("href", "")), "snippet": str(x.get("body", ""))} for x in raw if x.get("href")]
+        return [{"title": str(x.get("title", "")), "url": str(x.get("href", "")), "snippet": str(x.get("body", "")), "engine": backend} for x in raw if x.get("href")]
     except Exception:
         return []
 
-def _run_ddg_html(q: str, limit: int) -> list[dict]:
+
+def _run_ddg_html(q: str, limit: int, time_cap: str | None = None) -> list[dict]:
     try:
-        r = _req.post("https://html.duckduckgo.com/html/", data={"q": q}, headers=_UA, timeout=6)
+        data = {"q": q, **({"df": time_cap} if time_cap else {})}
+        r = _req.post("https://html.duckduckgo.com/html/", data=data, headers=_UA, timeout=6)
         if r.status_code != 200:
             return []
         tree = _lhtml.fromstring(r.text)
         out = []
         for node in tree.cssselect(".result")[:limit]:
+            if "result--ad" in (node.get("class") or ""):
+                continue
             a = node.cssselect(".result__a")
             if not a:
                 continue
@@ -98,17 +160,19 @@ def _run_ddg_html(q: str, limit: int) -> list[dict]:
                 "title": " ".join(a[0].text_content().split()),
                 "url": href,
                 "snippet": " ".join(sn[0].text_content().split()) if sn else "",
+                "engine": "duckduckgo-html",
             })
         return out
     except Exception:
         return []
+
 
 def _run_wikipedia(q: str, limit: int = 3) -> list[dict]:
     try:
         r = _req.get(
             "https://en.wikipedia.org/w/api.php",
             params={"action": "query", "list": "search", "srsearch": q, "format": "json", "srlimit": limit},
-            headers=_UA, timeout=5,
+            headers=_WIKI_UA, timeout=5,
         )
         if r.status_code != 200:
             return []
@@ -119,27 +183,45 @@ def _run_wikipedia(q: str, limit: int = 3) -> list[dict]:
                 continue
             snip = _re.sub(r"<[^>]+>", "", it.get("snippet", ""))
             url = f"https://en.wikipedia.org/wiki/{_up.quote(title.replace(' ', '_'))}"
-            out.append({"title": f"{title} — Wikipedia", "url": url, "snippet": " ".join(snip.split())})
+            out.append({"title": f"{title} — Wikipedia", "url": url, "snippet": " ".join(snip.split()), "engine": "wikipedia"})
         return out
     except Exception:
         return []
 
-def _score_hit(item: dict, tokens: set[str], year: int) -> float:
+
+def _score_hit(item: dict, tokens: set[str], year: int, wants_recent: bool) -> float:
     text = f"{item['title']} {item['snippet']}".lower()
-    dom = _domain_of(item["url"])
+    dom = item["domain"]
     score = sum(2.0 for t in tokens if t in text)
     score += sum(1.0 for t in tokens if t in item["title"].lower())
+    # Results found by several engines are more likely to be the canonical page.
+    score += 1.2 * (len(item["engines"]) - 1)
     if str(year) in text:
-        score += 3.5
+        score += 3.5 if wants_recent else 1.0
     elif str(year - 1) in text:
-        score += 1.5
-    elif _re.search(r"\b20(?:1[0-9]|2[0-3])\b", text) and _RECENCY_HINT.search(text):
+        score += 1.5 if wants_recent else 0.5
+    elif wants_recent and _re.search(r"\b20(?:0[0-9]|1[0-9]|2[0-3])\b", text):
         score -= 2.0
-    if dom.endswith((".gov", ".edu")) or any(d in dom for d in _AUTH_DOMAINS):
+    # Encyclopedia pages rarely answer "latest/best/current" questions, so they lose the authority bonus there.
+    if (dom.endswith((".gov", ".edu")) or ".gov." in dom or any(d in dom for d in _AUTH_DOMAINS)) and not (wants_recent and dom.endswith(("wikipedia.org", "grokipedia.com"))):
         score += 2.5
+    if any(d in dom for d in _LOW_QUALITY_DOMAINS):
+        score -= 1.5
     if len(item["snippet"]) < 30:
         score -= 1.0
     return score
+
+
+def _fanout_tasks(ex, clean_query: str, recent_query: str, region: str, safe: str, time_cap: str | None, limit: int, backend: str):
+    if backend not in {"all", "auto"}:
+        return [ex.submit(_run_ddgs, clean_query, region, safe, time_cap, limit, backend)]
+    tasks = [ex.submit(_run_ddgs, recent_query if engine in {"duckduckgo", "brave"} else clean_query, region, safe, time_cap, limit, engine) for engine in _TEXT_ENGINES]
+    # ddgs "auto" retries engines internally, which rescues queries when single engines are rate limited.
+    tasks.append(ex.submit(_run_ddgs, clean_query, region, safe, time_cap, limit, "auto"))
+    tasks.append(ex.submit(_run_ddg_html, recent_query, limit, time_cap))
+    tasks.append(ex.submit(_run_wikipedia, clean_query, 3))
+    return tasks
+
 
 def search_text(
     query: str,
@@ -152,56 +234,70 @@ def search_text(
     """Parallel multi-engine web search with recency anchor, dedupe, authority ranking, and compact snippets."""
     try:
         clean_query, limit, safe, time_cap = _validate_common(query, max_results, safesearch, timelimit)
+        if backend not in TEXT_BACKENDS:
+            raise ValueError(f"backend must be one of {sorted(TEXT_BACKENDS)}.")
+        if not isinstance(region, str) or not _re.fullmatch(r"[a-z]{2}-[a-z]{2}", region):
+            raise ValueError("region must look like 'us-en' or 'wt-wt'.")
         year = _dt.datetime.now().year
-        cache_key = f"{clean_query.lower()}|{region}|{time_cap or ''}|{limit}"
-        now = _time.monotonic()
-        # Evict expired cache entries automatically
-        for k in [k for k, (ts, _) in _SEARCH_CACHE.items() if now - ts > _CACHE_TTL]:
-            _SEARCH_CACHE.pop(k, None)
-        if cache_key in _SEARCH_CACHE:
-            cached = _SEARCH_CACHE[cache_key][1]
+        cache_key = f"{clean_query.lower()}|{region}|{safe}|{time_cap or ''}|{limit}|{backend}"
+        cached = _cache_get(cache_key)
+        if cached is not None:
             return {"ok": True, "query": clean_query, "count": len(cached), "cached": True, "results": cached}
 
-        queries = [clean_query]
-        if _RECENCY_HINT.search(clean_query) and not _re.search(r"\b202[0-9]\b", clean_query):
-            queries.append(f"{clean_query} {year}")
+        wants_recent = bool(_RECENCY_HINT.search(clean_query))
+        recent_query = f"{clean_query} {year}" if wants_recent and not _re.search(r"\b20[0-9]{2}\b", clean_query) else clean_query
 
-        tasks = []
-        with _cf.ThreadPoolExecutor(max_workers=5) as ex:
-            tasks.append(ex.submit(_run_ddgs, clean_query, region, safe, time_cap, limit, backend))
-            tasks.append(ex.submit(_run_ddgs, queries[-1], region, safe, time_cap, limit, "lite"))
-            tasks.append(ex.submit(_run_ddg_html, queries[-1], limit))
-            tasks.append(ex.submit(_run_wikipedia, clean_query, 3))
-            if len(queries) > 1:
-                tasks.append(ex.submit(_run_ddgs, queries[1], region, safe, time_cap, limit, "html"))
-            gathered = []
-            for fut in _cf.as_completed(tasks, timeout=9):
+        gathered: list[dict] = []
+        ex = _cf.ThreadPoolExecutor(max_workers=9)
+        try:
+            tasks = _fanout_tasks(ex, clean_query, recent_query, region, safe, time_cap, limit, backend)
+            done, _pending = _cf.wait(tasks, timeout=_FANOUT_DEADLINE)
+            for fut in done:
                 try:
                     gathered.extend(fut.result())
                 except Exception:
                     pass
+        finally:
+            ex.shutdown(wait=False, cancel_futures=True)
 
-        # Canonical dedupe + score + token-lean snippet trim
-        seen: set[str] = set()
-        deduped: list[dict] = []
+        # Canonical dedupe (same URL, or same title on the same site), tracking which engines agreed.
+        by_url: dict[str, dict] = {}
+        by_title: dict[str, str] = {}
         for it in gathered:
-            url = it.get("url", "").strip()
+            url = str(it.get("url", "")).strip()
             title = " ".join(str(it.get("title", "")).split())
             if not url or not title or not url.startswith(("http://", "https://")):
                 continue
             cu = _canon_url(url)
-            if cu in seen:
+            domain = _domain_of(url)
+            title_key = f"{domain}|{title.lower()}"
+            existing_key = cu if cu in by_url else by_title.get(title_key)
+            if existing_key:
+                existing = by_url[existing_key]
+                existing["engines"].add(it.get("engine", ""))
+                snippet = " ".join(str(it.get("snippet", "")).split())
+                if len(snippet) > len(existing["snippet"]):
+                    existing["snippet"] = snippet
                 continue
-            seen.add(cu)
-            snip = " ".join(str(it.get("snippet", "")).split())
-            if len(snip) > 260:
-                snip = snip[:257].rstrip() + "…"
-            deduped.append({"title": title, "url": url, "domain": _domain_of(url), "snippet": snip})
+            by_url[cu] = {"title": title, "url": url, "domain": domain, "snippet": " ".join(str(it.get("snippet", "")).split()), "engines": {it.get("engine", "")}}
+            by_title[title_key] = cu
 
         tokens = {t for t in _re.findall(r"[a-z0-9]{3,}", clean_query.lower())}
-        ranked = sorted(deduped, key=lambda x: _score_hit(x, tokens, year), reverse=True)[:limit]
+        scored = sorted(by_url.values(), key=lambda x: _score_hit(x, tokens, year, wants_recent), reverse=True)
+        ranked: list[dict] = []
+        per_domain: dict[str, int] = {}
+        for item in scored:
+            if per_domain.get(item["domain"], 0) >= 3:
+                continue
+            per_domain[item["domain"]] = per_domain.get(item["domain"], 0) + 1
+            snippet = item["snippet"]
+            if len(snippet) > 260:
+                snippet = snippet[:257].rstrip() + "…"
+            ranked.append({"title": item["title"], "url": item["url"], "domain": item["domain"], "snippet": snippet})
+            if len(ranked) >= limit:
+                break
         if ranked:
-            _SEARCH_CACHE[cache_key] = (now, ranked)
+            _cache_put(cache_key, ranked)
         return {"ok": True, "query": clean_query, "count": len(ranked), "results": ranked}
     except Exception as error:
         return {"ok": False, "error": str(error)}
@@ -261,6 +357,15 @@ def search_images(
         return {"ok": False, "error": str(error)}
 
 
+_META_KEYS = {
+    "article:published_time": "published", "og:published_time": "published", "datepublished": "published",
+    "publish-date": "published", "pubdate": "published", "date": "published", "dc.date": "published",
+    "article:modified_time": "modified", "og:updated_time": "modified", "datemodified": "modified", "last-modified": "modified",
+    "og:site_name": "site_name", "application-name": "site_name",
+    "description": "description", "og:description": "description",
+}
+
+
 class _PageText(HTMLParser):
     """Keep readable text blocks, headings, and a small set of useful links."""
 
@@ -279,6 +384,7 @@ class _PageText(HTMLParser):
         self.links: list[tuple[str, str]] = []
         self.link_text: list[str] | None = None
         self.link_url = ""
+        self.meta: dict[str, str] = {}
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
@@ -286,6 +392,11 @@ class _PageText(HTMLParser):
             self.skip_depth += 1
         if self.skip_depth:
             return
+        if tag == "meta":
+            key = str(attrs.get("property") or attrs.get("name") or attrs.get("itemprop") or "").strip().lower()
+            content = " ".join(str(attrs.get("content") or "").split())[:500]
+            if key in _META_KEYS and content and _META_KEYS[key] not in self.meta:
+                self.meta[_META_KEYS[key]] = content
         if tag == "title":
             self.in_title = True
         if tag in self._block_tags:
@@ -427,7 +538,8 @@ def fetch_site(url: str, focus: str = "", max_chars: int = 4000, max_links: int 
                 links.append({"label": label, "url": absolute})
             if len(links) >= max_links:
                 break
-        return {"ok": True, "url": final_url, "title": parser.title, "focus": focus.strip()[:500], "extracts": selected, "links": links, "characters": used, "truncated": bool(parser.blocks and (len(selected) < len(extracts) or used >= max_chars))}
+        page_meta = {key: parser.meta[key] for key in ("published", "modified", "site_name", "description") if parser.meta.get(key)}
+        return {"ok": True, "url": final_url, "title": parser.title, **page_meta, "focus": focus.strip()[:500], "extracts": selected, "links": links, "characters": used, "truncated": bool(parser.blocks and (len(selected) < len(extracts) or used >= max_chars))}
     except Exception as error:
         return {"ok": False, "error": str(error)}
 
