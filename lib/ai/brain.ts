@@ -44,6 +44,7 @@ import {
   buildModelReviewMessages,
   buildRevisionRequest,
   claimsImagesShown,
+  findLatexProblem,
   createTurnEvidence,
   findReplyIssues,
   parseCodeCheck,
@@ -1984,9 +1985,10 @@ export async function generateAIResponse(input: {
     const reviewWithModel = groundedTurn || turnEvidence.charts.length > 0;
     const imageReport = imageSearchReport();
     const unbackedImageClaim = Boolean(imageReport && !imageReport.shown && claimsImagesShown(finalText));
-    if (!checkCommand && !reviewWithModel && !unbackedImageClaim) return;
+    const brokenMath = Boolean(findLatexProblem(finalText));
+    if (!checkCommand && !reviewWithModel && !unbackedImageClaim && !brokenMath) return;
     const criticId = `answer-critic-${Date.now()}`;
-    emitEvent({ type: "tool_start", id: criticId, tool: "answer_critic", label: checkCommand ? "Checking the code and the answer" : reviewWithModel ? "Checking the answer against the sources" : "Checking the answer against the tool results" });
+    emitEvent({ type: "tool_start", id: criticId, tool: "answer_critic", label: checkCommand ? "Checking the code and the answer" : reviewWithModel ? "Checking the answer against the sources" : unbackedImageClaim ? "Checking the answer against the tool results" : "Checking the answer's math formatting" });
     const evidenceText = [
       webSearchContext,
       ...messages.flatMap((message) => message.role === "tool" && typeof message.content === "string" ? [message.content.slice(0, 6000)] : []),
@@ -2001,10 +2003,11 @@ export async function generateAIResponse(input: {
       evidenceText,
       codeCheck,
       ...(imageReport ? { imageSearch: imageReport } : {}),
+      currentYear: new Date().getFullYear(),
     });
     if (reviewWithModel && finalText.length >= 300 && !input.signal?.aborted) {
       try {
-        const review = await requestModel({ temperature: 0, max_tokens: 600, messages: buildModelReviewMessages({ userRequest: input.query, reply: finalText, evidenceText, charts: turnEvidence.charts }) }, criticSignal(30_000));
+        const review = await requestModel({ temperature: 0, max_tokens: 600, messages: buildModelReviewMessages({ userRequest: input.query, reply: finalText, evidenceText, charts: turnEvidence.charts, today: new Date().toISOString().slice(0, 10) }) }, criticSignal(30_000));
         const reported = parseModelReview(review.choices[0]?.message?.content ?? "");
         issues.push(...reported.filter((issue) => !issues.some((existing) => existing.kind === issue.kind && existing.kind === "meta_summary")));
       } catch {

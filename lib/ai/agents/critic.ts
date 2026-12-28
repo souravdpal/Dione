@@ -12,7 +12,8 @@ export type CriticIssueKind =
   | "chart"
   | "formatting"
   | "code_check"
-  | "unbacked_visual";
+  | "unbacked_visual"
+  | "stale";
 
 export interface CriticIssue {
   kind: CriticIssueKind;
@@ -164,6 +165,73 @@ export interface ReplyReviewInput {
   codeCheck?: CodeCheckResult;
   /** Present when the turn tried to find images; `shown` is true only if a gallery with results was attached. */
   imageSearch?: { shown: boolean; subject: string };
+  /** Enables the stale-year check on web turns. */
+  currentYear?: number;
+}
+
+// --- Math and recency ------------------------------------------------------
+
+/** Returns what is wrong with the reply's LaTeX, or null when every delimiter and environment is balanced. */
+export function findLatexProblem(text: string): string | null {
+  const problems: string[] = [];
+  mapOutsideCode(text, (prose) => {
+    const withoutInlineCode = prose.replace(/`[^`\n]*`/g, " ");
+    const display = (withoutInlineCode.match(/(?<!\\)\$\$/g) ?? []).length;
+    if (display % 2) problems.push("a `$$` display block is not closed");
+    const openParen = (withoutInlineCode.match(/\\\(/g) ?? []).length;
+    const closeParen = (withoutInlineCode.match(/\\\)/g) ?? []).length;
+    if (openParen !== closeParen) problems.push("`\\(` and `\\)` do not pair up");
+    const openBracket = (withoutInlineCode.match(/\\\[/g) ?? []).length;
+    const closeBracket = (withoutInlineCode.match(/\\\]/g) ?? []).length;
+    if (openBracket !== closeBracket) problems.push("`\\[` and `\\]` do not pair up");
+    const environments: string[] = [];
+    for (const match of withoutInlineCode.matchAll(/\\(begin|end)\{([a-zA-Z*]+)\}/g)) {
+      if (match[1] === "begin") environments.push(match[2]);
+      else if (environments.pop() !== match[2]) {
+        problems.push(`\\end{${match[2]}} does not match its \\begin`);
+        break;
+      }
+    }
+    if (environments.length) problems.push(`\\begin{${environments[environments.length - 1]}} is never closed`);
+    for (const math of withoutInlineCode.matchAll(/\$\$([\s\S]+?)\$\$|\\\(([\s\S]+?)\\\)|\\\[([\s\S]+?)\\\]/g)) {
+      const body = (math[1] ?? math[2] ?? math[3] ?? "").replace(/\\[{}]/g, "");
+      let depth = 0;
+      for (const char of body) {
+        depth += char === "{" ? 1 : char === "}" ? -1 : 0;
+        if (depth < 0) break;
+      }
+      if (depth !== 0) {
+        problems.push(`braces are unbalanced in \`${body.trim().slice(0, 40)}\``);
+        break;
+      }
+    }
+    return prose;
+  });
+  return problems.length ? [...new Set(problems)].slice(0, 3).join("; ") : null;
+}
+
+const YEAR = String.raw`(19[5-9]\d|20\d\d)`;
+const CURRENT_YEAR_CLAIM_RE = new RegExp([
+  String.raw`\bas of (?:(?:early|mid|late|[A-Z][a-z]+) )?${YEAR}\b`,
+  String.raw`\b(?:latest|most recent|newest|current) (?:available )?(?:data|figures?|numbers?|estimates?|statistics|stats|reports?|counts?|census|survey|rankings?|release|version)\b[^.\n]{0,60}?\b${YEAR}\b`,
+  String.raw`\bthis year \(?${YEAR}\b`,
+  String.raw`\b(?:currently|right now|today),? in ${YEAR}\b`,
+].join("|"), "gi");
+const YEAR_RE = /\b(?:19[5-9]\d|20\d\d)\b/g;
+
+/** The reply calls an old year current ("as of 2023", "latest data … 2022") while the evidence has newer dated information. */
+export function findStaleYearClaim(reply: string, evidence: string, currentYear: number): string | null {
+  const evidenceYears = [...evidence.matchAll(YEAR_RE)].map((match) => Number(match[0])).filter((year) => year <= currentYear);
+  if (!evidenceYears.length) return null;
+  const newestEvidence = Math.max(...evidenceYears);
+  const prose = reply.replace(/```[\s\S]*?```/g, " ");
+  for (const match of prose.matchAll(CURRENT_YEAR_CLAIM_RE)) {
+    const year = Number(match.slice(1).find(Boolean));
+    if (year <= currentYear - 2 && newestEvidence > year) {
+      return `"${match[0].slice(0, 120)}" presents ${year} as current, but the sources include ${newestEvidence} information (it is now ${currentYear}). Use the newest dated figures, or say plainly that the newest data found is from ${year}.`;
+    }
+  }
+  return null;
 }
 
 // --- Image claims --------------------------------------------------------
@@ -229,14 +297,22 @@ export function findReplyIssues(input: ReplyReviewInput): CriticIssue[] {
   if ((input.reply.match(/^\s*```/gm) ?? []).length % 2 === 1) {
     issues.push({ kind: "formatting", detail: "A code block is not closed." });
   }
+  const latex = findLatexProblem(input.reply);
+  if (latex) {
+    issues.push({ kind: "formatting", detail: `The math markup is broken: ${latex}. Write inline math as \\( … \\) and display math as $$ … $$ on their own lines, with balanced braces, including inside tables and lists.` });
+  }
+  if (input.usedWebTools && input.currentYear && input.evidenceText) {
+    const stale = findStaleYearClaim(input.reply, input.evidenceText, input.currentYear);
+    if (stale) issues.push({ kind: "stale", detail: stale });
+  }
   return issues;
 }
 
 // --- Model review --------------------------------------------------------
 
-const MODEL_ISSUE_KINDS = new Set<CriticIssueKind>(["ungrounded", "category_mixing", "chart", "meta_summary", "formatting"]);
+const MODEL_ISSUE_KINDS = new Set<CriticIssueKind>(["ungrounded", "category_mixing", "chart", "meta_summary", "formatting", "stale"]);
 
-export function buildModelReviewMessages(input: { userRequest: string; reply: string; evidenceText: string; charts: ChartEvidence[] }) {
+export function buildModelReviewMessages(input: { userRequest: string; reply: string; evidenceText: string; charts: ChartEvidence[]; today?: string }) {
   const charts = input.charts.length
     ? `\n\nCharts rendered this turn:\n${input.charts.map((chart) => `- "${chart.title}" (${chart.chartType}): ${chart.labels.map((label, index) => `${label}=${chart.values[index]}`).join(", ")}`).join("\n").slice(0, 3000)}`
     : "";
@@ -249,7 +325,8 @@ export function buildModelReviewMessages(input: { userRequest: string; reply: st
         "2. No category mixing: lists, tables, and charts compare like with like (one metric, one survey question, one category per chart or ranking).",
         "3. Charts: pie or donut charts only for parts of one whole that sum to about 100%; otherwise a bar chart. Chart values match the evidence.",
         "4. The answer gives the actual content the user asked for, not a description of having searched.",
-        "Report only concrete problems. Return JSON only: {\"issues\":[{\"kind\":\"ungrounded|category_mixing|chart|meta_summary|formatting\",\"detail\":\"what is wrong and how to fix it\"}]}. Return {\"issues\":[]} when the answer is sound.",
+        `5. Recency: when the user wants the latest or current information, the answer uses the newest dated facts in the evidence and never presents an older year as current${input.today ? ` (today is ${input.today})` : ""}.`,
+        "Report only concrete problems. Return JSON only: {\"issues\":[{\"kind\":\"ungrounded|category_mixing|chart|meta_summary|formatting|stale\",\"detail\":\"what is wrong and how to fix it\"}]}. Return {\"issues\":[]} when the answer is sound.",
       ].join("\n"),
     },
     {
