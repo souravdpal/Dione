@@ -81,7 +81,7 @@ export function IdeFiles({ conversationId, active, wide, onRequestWide, openRequ
   useEffect(() => {
     if (!active) return;
     const first = window.setTimeout(() => void loadTree(true), 0);
-    const poll = window.setInterval(() => void loadTree(false), 6_000);
+    const poll = window.setInterval(() => { if (!document.hidden) void loadTree(false); }, 6_000);
     return () => { window.clearTimeout(first); window.clearInterval(poll); };
   }, [active, loadTree]);
 
@@ -148,6 +148,7 @@ export function IdeFiles({ conversationId, active, wide, onRequestWide, openRequ
     if (!active || !activeTextPath) return;
     const path = activeTextPath;
     const poll = window.setInterval(async () => {
+      if (document.hidden) return;
       const tab = tabsRef.current.find((item) => item.path === path);
       if (!tab || tab.saving) return;
       const response = await fetch(`${api}&path=${encodeURIComponent(path)}&meta=1`, { cache: "no-store" }).catch(() => null);

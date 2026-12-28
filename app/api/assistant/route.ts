@@ -14,6 +14,12 @@ function cleanContext(raw: Partial<HelpContext> | undefined): HelpContext {
     actions: Array.isArray(raw?.actions)
       ? raw.actions.filter((a) => a && typeof a.id === "string" && typeof a.label === "string").slice(0, 20).map((a) => ({ id: clip(a.id, 40), label: clip(a.label, 60) }))
       : [],
+    conversation: Array.isArray(raw?.conversation)
+      ? raw.conversation
+          .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim())
+          .slice(-8)
+          .map((m) => ({ role: m.role, content: m.content.length > 1800 ? `${m.content.slice(0, 1800)}…` : m.content }))
+      : [],
   };
 }
 
@@ -26,7 +32,13 @@ function systemPrompt(context: HelpContext) {
   const actions = context.actions?.length
     ? `\nYou can give the user a button that takes them somewhere by writing [[open:ID]] on its own, using only these ids: ${context.actions.map((a) => `${a.id} (${a.label})`).join(", ")}. Use at most two.`
     : "";
-  return `You are Dione, the user's warm, upbeat AI companion living inside the Dione app. Right now you are the little floating helper on the "${context.page}" screen, explaining what the user sees and what to do next.
+  const chat = context.conversation?.length
+    ? `\n\nThe conversation on screen (most recent last; the assistant turns are your main chat replies):\n${context.conversation.map((m) => `[${m.role === "user" ? "User" : "Dione"}] ${m.content}`).join("\n\n")}`
+    : "";
+  const role = context.page === "chat"
+    ? "Right now you are the little floating friend hovering beside the user's chat. You can see the conversation below: summarize it, explain replies more simply, point out mistakes or missing pieces, suggest good next questions, and help when the user is stuck. Speak as the same Dione who wrote those replies."
+    : `Right now you are the little floating helper on the "${context.page}" screen, explaining what the user sees and what to do next.`;
+  return `You are Dione, the user's warm, upbeat AI companion living inside the Dione app. ${role}
 
 Style: talk like a kind friend who knows the app well. Short: 1-4 sentences, or a numbered list of at most 4 steps when they need steps. Name exact field and button labels in **bold**. If the user seems confused or stuck, give the single next step first. Plain text with light markdown (bold, \`code\`, lists) only; no headings, no tables, no emoji. Answer in the user's language.
 
@@ -36,7 +48,7 @@ What the user is looking at right now:
 ${context.facts.length ? context.facts.map((f) => `- ${f}`).join("\n") : "- (no extra details)"}
 
 App guide for this screen:
-${guideForPrompt(context)}`;
+${guideForPrompt(context)}${chat}`;
 }
 
 export async function POST(request: Request) {
@@ -69,7 +81,7 @@ export async function POST(request: Request) {
         model,
         stream: true,
         temperature: 0.5,
-        max_tokens: 500,
+        max_tokens: context.conversation?.length ? 700 : 500,
         messages: [{ role: "system", content: systemPrompt(context) }, ...history, { role: "user", content: question }],
       }),
     });

@@ -1,9 +1,8 @@
-import { useEffect, useState } from "react";
 "use client";
+import { useEffect, useState } from "react";
 
 import React from "react";
 import { Bot, Code2, Radio, Sparkles, Swords } from "lucide-react";
-import { DioneAvatar } from "@/components/brand/DioneAvatar";
 import { CHAT_MODES, ChatMode } from "./types";
 
 function getModeIcon(mode: ChatMode) {
@@ -41,10 +40,6 @@ export function EmptyState({ activeMode, onSelectMode }: EmptyStateProps) {
 
   return (
     <div className="response-stream-enter mx-auto flex max-w-2xl flex-col items-center justify-center py-8 sm:py-14 text-center">
-      <div className="relative mb-5 flex h-28 w-28 items-center justify-center">
-        <div className="absolute inset-2 rounded-full bg-violet-500/20 blur-2xl" />
-        <DioneAvatar state="idle" size={96} />
-      </div>
       <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
         {greeting}
       </h1>

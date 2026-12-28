@@ -411,7 +411,7 @@ export function LocalPlayer({ artifact }: { artifact: SkillGuiArtifact }) {
     if (!sourceUrl && !downloadJobId) return;
     void refreshDownloads();
     if (!downloadJobId) return;
-    const timer = setInterval(() => void refreshDownloads(), 2200);
+    const timer = setInterval(() => { if (!document.hidden) void refreshDownloads(); }, 2200);
     return () => clearInterval(timer);
   }, [sourceUrl, downloadJobId, refreshDownloads]);
 

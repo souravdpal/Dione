@@ -187,7 +187,7 @@ export function DownloadsLibraryModal({ open, onClose, onReopen, initialFilename
     if (initialFilename) setActiveFilename(initialFilename);
     setLoading(true);
     void loadDownloads();
-    const timer = window.setInterval(() => void loadDownloads(), 3000);
+    const timer = window.setInterval(() => { if (!document.hidden) void loadDownloads(); }, 3000);
     return () => window.clearInterval(timer);
   }, [open, initialFilename, loadDownloads]);
 

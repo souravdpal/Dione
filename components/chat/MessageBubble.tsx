@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { DioneAvatar } from "../brand/DioneAvatar";
 import { AudioLines, Check, Copy, Download, ExternalLink, File as FileIcon, Loader2, Pencil, Play, RotateCcw, Search, Sparkles, User, X } from "lucide-react";
@@ -21,7 +21,6 @@ interface MessageBubbleProps {
   message: Message;
   conversationId?: string;
   isStreaming?: boolean;
-  isLatestAssistant?: boolean;
   interactiveActive?: boolean;
   onRegenerate?: () => void;
   onContinue?: () => void;
@@ -68,11 +67,10 @@ function normalizeImageUrl(raw: string) {
   }
 }
 
-export function MessageBubble({
+function MessageBubbleView({
   message,
   conversationId,
   isStreaming = false,
-  isLatestAssistant = false,
   interactiveActive = false,
   onRegenerate,
   onContinue,
@@ -327,24 +325,9 @@ export function MessageBubble({
           />
         </button>
       ) : (
-        <div className={isLatestAssistant || isActivelyWorking ? "sticky top-4 self-start mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center" : "mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center"}>
-          {isLatestAssistant || isActivelyWorking ? (
-            <DioneAvatar
-              state={
-                (message.activityFeed ?? []).some((e) => e.kind === "tool" && e.status === "running") ||
-                (message.activity ?? []).some((t) => t.status === "running")
-                  ? "tool"
-                  : isStreaming && message.content.trim()
-                    ? "streaming"
-                    : isActivelyWorking
-                      ? "thinking"
-                      : "idle"
-              }
-              size={44}
-            />
-          ) : (
-            <DioneAvatar state="idle" animated={false} size={40} />
-          )}
+        <div className="relative mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center">
+          <DioneAvatar state="idle" animated={false} size={40} />
+          {isActivelyWorking && <span aria-hidden="true" className="absolute inset-0.5 animate-ping rounded-full border border-violet-400/50" />}
         </div>
       )}
 
@@ -563,4 +546,35 @@ function formatFileSize(size?: number) {
   if (size < 1024) return `${size} B`;
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
   return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+type CallbackKey = "onRegenerate" | "onContinue" | "onEdit" | "onVisionFollowup" | "onChessMove" | "onChessSettingsChange" | "onChessNewGame";
+const CALLBACK_KEYS: CallbackKey[] = ["onRegenerate", "onContinue", "onEdit", "onVisionFollowup", "onChessMove", "onChessSettingsChange", "onChessNewGame"];
+
+/** Re-render a message only when its data changes; callback identity is ignored because the wrapper forwards to the latest ones. */
+const MemoMessageBubble = memo(MessageBubbleView, (prev, next) => {
+  for (const key of Object.keys({ ...prev, ...next }) as (keyof MessageBubbleProps)[]) {
+    const a = prev[key];
+    const b = next[key];
+    if (typeof a === "function" && typeof b === "function") continue;
+    if (!Object.is(a, b)) return false;
+  }
+  return true;
+});
+
+export function MessageBubble(props: MessageBubbleProps) {
+  const latest = useRef(props);
+  useLayoutEffect(() => {
+    latest.current = props;
+  });
+  const present = CALLBACK_KEYS.map((key) => (props[key] ? "1" : "0")).join("");
+  const stable = useMemo(() => {
+    const forwarded: Partial<MessageBubbleProps> = {};
+    CALLBACK_KEYS.forEach((key, index) => {
+      if (present[index] !== "1") return;
+      (forwarded as Record<CallbackKey, unknown>)[key] = (...args: unknown[]) => (latest.current[key] as ((...a: unknown[]) => void) | undefined)?.(...args);
+    });
+    return forwarded;
+  }, [present]);
+  return <MemoMessageBubble {...props} {...stable} />;
 }

@@ -51,7 +51,7 @@ From the repository root, run:
 ./Dione.sh
 ```
 
-That single command sets everything up and starts the development server. The first run takes a few minutes; later runs skip finished steps and start in seconds. It:
+That single command sets everything up, builds the optimized app, and starts it. The first run takes a few minutes; later runs skip finished steps and start in seconds, rebuilding only when Dione's code changed. It:
 
 1. checks for Node.js, npm and Python 3, and explains what to install if one is missing or too old;
 2. creates `data/` (there is no `.env` to fill in: everything is configured in the app);
@@ -89,15 +89,14 @@ npm run start
 
 ### Dione launcher and optional tunnel
 
-`Dione.sh` runs `dev` when given no command, and runs the setup steps above before `dev`, `prod`, `build` and the service's `serve`. `./Dione.sh setup` runs only the setup. The development command chooses a free port starting at `HINA_PORT`, then `PORT`, then `3000`; the production command builds automatically if needed. Setup output from Prisma is kept in `.dione-run/setup.log`, and pip output in `.dione-run/pip-install.log`.
+`Dione.sh` runs `prod` when given no command, and runs the setup steps above before `dev`, `prod`, `build` and the service's `serve`. `./Dione.sh setup` runs only the setup. `prod` is the fast, optimized app; it builds first when there is no build or when files under `app/`, `components/`, `lib/`, `interface/`, `public/`, `proxy.ts`, `next.config.ts`, `tsconfig.json`, `package-lock.json` or `prisma/schema.prisma` are newer than the last build (`--no-build` skips that). Use `./Dione.sh dev` only while editing Dione's code: the development server reloads changes instantly but is much slower. Both choose a free port starting at `HINA_PORT`, then `PORT`, then `3000`. Setup output from Prisma is kept in `.dione-run/setup.log`, and pip output in `.dione-run/pip-install.log`.
 
 ```bash
 ./Dione.sh --help
-./Dione.sh
-./Dione.sh dev --port 3010
+./Dione.sh                  # same as ./Dione.sh prod
+./Dione.sh dev --port 3010  # hot-reloading development server
 ./Dione.sh setup
 ./Dione.sh build
-./Dione.sh prod
 ```
 
 Set `DIONE_SKIP_PYTHON=1` to skip the `.venv` step, or `DIONE_SKIP_SETUP=1` to skip package installation and database setup.
@@ -129,7 +128,7 @@ Use `service start`, `stop`, or `restart` to control it, and `service uninstall`
 
 Open **Settings** after signing in to configure the chat model and optional providers. Chat, decision routing, RP, web search, image search/generation, speech, and transcription settings are separate. Provider credentials are stored server-side per account.
 
-Not sure what a setting does? Click the floating Dione orb in the bottom-right corner (or press `?`) and ask. She explains the section you are looking at, notices when you seem stuck, and can jump you to the right place. She answers with your own chat model, or from built-in notes when no model is set up yet or you are not signed in.
+Not sure what a setting does? Click the floating Dione orb in the bottom-right corner (or press `?`) and ask. She explains the section you are looking at, notices when you seem stuck, and can jump you to the right place. In chats she floats beside the conversation, shows what the main reply is doing, comments when something lands (code, a long answer, sources), and can summarize the chat, explain a reply more simply, or suggest what to ask next. She answers with your own chat model, or from built-in notes when no model is set up yet or you are not signed in.
 
 - **Authentication:** Nothing to set. Dione generates a 64-character signing secret in `data/config.json` on first start; keep `data/` private and persistent.
 - **This Computer & Admin:** The admin account sets install-wide options here: host PC access for their own account, the Stockfish path, keyed image-search providers (Bing, Google Custom Search, Unsplash, Pexels), an optional CLIP re-ranking endpoint, and which keyless image sources are used.

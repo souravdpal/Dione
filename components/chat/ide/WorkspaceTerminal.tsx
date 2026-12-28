@@ -74,7 +74,7 @@ export function WorkspaceTerminal({ conversationId, active, onAskDione, runReque
   useEffect(() => {
     if (!active) return;
     const first = window.setTimeout(() => void refreshProcesses(), 0);
-    const poll = window.setInterval(() => void refreshProcesses(), 3_000);
+    const poll = window.setInterval(() => { if (!document.hidden) void refreshProcesses(); }, 3_000);
     return () => { window.clearTimeout(first); window.clearInterval(poll); };
   }, [active, refreshProcesses]);
 
@@ -99,7 +99,7 @@ export function WorkspaceTerminal({ conversationId, active, onAskDione, runReque
       if (alive && body?.recentLogs) setPolled(body.recentLogs);
     };
     const first = window.setTimeout(() => void refresh(), 0);
-    const poll = window.setInterval(() => void refresh(), 2_500);
+    const poll = window.setInterval(() => { if (!document.hidden) void refresh(); }, 2_500);
     return () => { alive = false; window.clearTimeout(first); window.clearInterval(poll); };
   }, [active, conversationId]);
 

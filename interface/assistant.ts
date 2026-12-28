@@ -8,6 +8,8 @@ export interface HelpContext {
   facts: string[];
   /** Places the helper may send the user to; answers link them as [[open:id]]. */
   actions?: Array<{ id: string; label: string }>;
+  /** Recent turns of the chat the user is looking at, so Dione can comment on and analyze it. */
+  conversation?: HelpMessage[];
 }
 
 export interface HelpMessage {

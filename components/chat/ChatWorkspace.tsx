@@ -31,6 +31,10 @@ import { ChatSidebar } from "./ChatSidebar";
 import { EmptyState } from "./EmptyState";
 import { MessageBubble } from "./MessageBubble";
 import { ActivityCard } from "./ActivityCard";
+import { DioneBuddy, type BuddyNudge } from "@/components/brand/DioneBuddy";
+import type { AvatarState } from "@/components/brand/DioneAvatar";
+import type { HelpContext } from "@/interface/assistant";
+import { reactToReply } from "./buddy-reactions";
 import { applySubagentEvent, isSubagentEvent, settleSubagentRuns } from "@/lib/ai/agents/runs";
 import { downloadChatMarkdown } from "@/lib/export-chat";
 import { applyFontSettings, loadFontSettings } from "@/lib/font-settings";
@@ -623,16 +627,17 @@ export function ChatWorkspace() {
       container.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
     });
 
-    const tokens = fullText.match(/\S+\s*/g) ?? [fullText];
-    const delayMs = tokens.length > 90 ? 16 : 26;
-
-    let accumulated = "";
-    for (let i = 0; i < tokens.length; i++) {
-      if (stopStreamingRef.current) break;
-
-      accumulated += tokens[i];
-      const snapshot = accumulated;
-
+    // Reveal on animation frames and finish within ~1.5s so long replies never feel slower than they are.
+    const total = fullText.length;
+    const frames = Math.max(1, Math.min(90, Math.ceil(total / 4)));
+    const perFrame = Math.max(4, Math.ceil(total / frames));
+    let shown = 0;
+    while (shown < total && !stopStreamingRef.current) {
+      let next = document.hidden ? total : Math.min(total, shown + perFrame);
+      const space = fullText.indexOf(" ", next);
+      if (space !== -1 && space - next < 12) next = space + 1;
+      shown = next;
+      const snapshot = fullText.slice(0, shown);
       setSessions((prev) =>
         prev.map((session) =>
           session.id === sessionId
@@ -645,8 +650,7 @@ export function ChatWorkspace() {
             : session
         )
       );
-
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      await new Promise<void>((resolve) => (document.hidden ? setTimeout(resolve, 0) : requestAnimationFrame(() => resolve())));
     }
 
     setStreamingMessageId(null);
@@ -1372,6 +1376,62 @@ export function ChatWorkspace() {
     compact={isChessRoom}
   /></>;
 
+  const lastAssistant = [...visibleMessages].reverse().find((message) => message.role === "assistant");
+  const toolsRunning = Boolean(isTurnActive && lastAssistant && (
+    (lastAssistant.activityFeed ?? []).some((entry) => entry.kind === "tool" && entry.status === "running") ||
+    (lastAssistant.activity ?? []).some((task) => task.status === "running")
+  ));
+  const [buddyHappy, setBuddyHappy] = useState(false);
+  const [buddyComment, setBuddyComment] = useState<BuddyNudge | null>(null);
+  const lastAssistantRef = useRef(lastAssistant);
+  const turnSeenRef = useRef(false);
+  const replyCountRef = useRef(0);
+  useEffect(() => {
+    lastAssistantRef.current = lastAssistant;
+  });
+  useEffect(() => {
+    if (isTurnActive) {
+      turnSeenRef.current = true;
+      return;
+    }
+    if (!turnSeenRef.current) return;
+    turnSeenRef.current = false;
+    const message = lastAssistantRef.current;
+    if (!message) return;
+    replyCountRef.current += 1;
+    const comment = reactToReply(message, replyCountRef.current);
+    const timer = window.setTimeout(() => {
+      setBuddyHappy(true);
+      if (comment) setBuddyComment(comment);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [isTurnActive]);
+  useEffect(() => {
+    if (!buddyHappy) return;
+    const timer = window.setTimeout(() => setBuddyHappy(false), 2600);
+    return () => window.clearTimeout(timer);
+  }, [buddyHappy]);
+
+  const buddyMood: AvatarState = toolsRunning ? "tool" : streamingMessageId ? "streaming" : isWaitingForResponse ? "thinking" : buddyHappy ? "happy" : "idle";
+  const buddyMoodLabel = { tool: "Using tools…", streaming: "Writing…", thinking: "Thinking…", happy: "All done!", idle: "", listening: "" }[buddyMood];
+  const activeModeLabel = CHAT_MODES.find((mode) => mode.id === activeSession.mode)?.label ?? activeSession.mode;
+  const buddyContext: HelpContext = {
+    page: "chat",
+    topic: "chat",
+    facts: [
+      `Mode: ${activeModeLabel}`,
+      `Chat title: ${activeSession.title || "New chat"}`,
+      `${visibleMessages.length} message${visibleMessages.length === 1 ? "" : "s"} so far`,
+      isTurnActive ? "Dione is writing a reply right now" : "Waiting for the user's next message",
+      ...(workspaceOpen ? ["The coding workspace panel is open"] : []),
+    ],
+    actions: [{ id: "settings", label: "Settings" }],
+    conversation: visibleMessages
+      .slice(-6)
+      .filter((message) => message.content.trim())
+      .map((message) => ({ role: message.role === "user" ? "user" as const : "assistant" as const, content: message.content })),
+  };
+
   return (
     <div className="flex h-dvh min-h-0 w-full overflow-hidden bg-zinc-50 text-zinc-900 dark:bg-[#07070c] dark:text-zinc-100">
       <ChatSidebar
@@ -1644,7 +1704,6 @@ export function ChatWorkspace() {
                     settings={settings}
                     userPrompt={userPrompt}
                     isStreaming={isStreaming}
-                    isLatestAssistant={isLastAssistant}
                     interactiveActive={isLastAssistant && isWaitingForResponse && msg.content !== "Stopped by you."}
                     externalOpenRequest={visionOpenRequest}
                     onVisionFollowup={(prompt) => submitQuery(prompt)}
@@ -1672,7 +1731,7 @@ export function ChatWorkspace() {
                 scrollToBottom("smooth");
               }}
               aria-label="Scroll to latest message"
-              className="absolute bottom-4 right-6 z-10 inline-flex items-center gap-1.5 rounded-full border border-zinc-200 dark:border-zinc-700 bg-white/95 dark:bg-zinc-900/95 px-3 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 shadow-lg backdrop-blur-sm hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-all"
+              className="absolute bottom-4 left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-zinc-200 dark:border-zinc-700 bg-white/95 dark:bg-zinc-900/95 px-3 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 shadow-lg backdrop-blur-sm hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-all"
             >
               <ArrowDown className="h-3.5 w-3.5" />
               <span>Latest</span>
@@ -1689,6 +1748,17 @@ export function ChatWorkspace() {
 
       <SearchPanel open={searchOpen} initialQuery={input} onClose={() => setSearchOpen(false)} />
       <PcExplorerModal open={pcOpen} onClose={() => setPcOpen(false)} onAskAbout={(prompt) => setInput(prompt)} />
+
+      <DioneBuddy
+        dock="chat"
+        context={buddyContext}
+        mood={buddyMood}
+        moodLabel={buddyMoodLabel}
+        nudge={buddyComment}
+        greeting="Hey! I'm hanging out right here while we chat. Ask me to sum things up, explain a reply more simply, or suggest what to ask next."
+        placeholder="Ask me about this chat…"
+        onAction={(id) => { if (id === "settings") router.push("/settings"); }}
+      />
 
       {pinnedMedia && pinnedMedia.sessionId !== activeSessionId && (
         <div className="fixed bottom-20 right-4 z-40 w-[min(360px,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-white/15 bg-[#0b0b12]/95 shadow-2xl backdrop-blur-xl">

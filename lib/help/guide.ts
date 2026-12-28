@@ -214,7 +214,28 @@ const LOGIN: GuidePage = {
   }],
 };
 
-export const GUIDE: Record<string, GuidePage> = { settings: SETTINGS, skills: SKILLS, rp: RP, login: LOGIN };
+const CHAT: GuidePage = {
+  id: "chat",
+  title: "Chat",
+  intro: "This is where you talk with Dione. Pick a mode at the top, type below, and Dione can search, run code, use skills and show results right in the conversation.",
+  topics: [{
+    id: "chat",
+    title: "Chatting with Dione",
+    what: "Modes change how Dione answers: Coding for code and math, Agentic for multi-step tasks with tools, Live for current information, RP for characters and stories, Chess for a live board. Under each reply you can copy it, read it aloud, or regenerate it; your own messages can be edited and re-sent.",
+    steps: ["Choose a mode at the top of the chat.", "Type your message and press Enter (Shift+Enter for a new line).", "Use the paperclip to attach files, and the suggestions under a reply to keep going."],
+    confusions: [
+      { q: "How do I change a reply?", a: "Hover the reply and press **Regenerate** for a new answer, or edit your own message with the pencil to re-send it. Editing can also branch into a new conversation so the original stays.", keywords: ["regenerate", "redo", "again", "edit", "change", "branch"] },
+      { q: "Which mode should I use?", a: "**Coding** for code, **Agentic** when Dione should plan and use tools step by step, **Live** for news and current facts, **RP** for characters and stories, **Chess** to play.", keywords: ["mode", "which", "coding", "agentic", "live"] },
+      { q: "Where are the files and code Dione made?", a: "In Coding mode, open the **Workspace** (the panel button in the header). It has the file explorer, editor, terminal and a **Run** button.", keywords: ["file", "files", "code", "workspace", "run", "terminal"] },
+      { q: "Why is Dione not answering?", a: "Usually the model connection: open **Settings → API & Models** and check the key, URL and model. If a reply stops halfway, press **Regenerate**.", keywords: ["not answering", "stuck", "error", "nothing", "slow", "fail"] },
+      { q: "What is cross-mode context?", a: "When it's on, Dione can remember what you talked about in other modes. Turn it off to keep each mode separate.", keywords: ["context", "cross", "memory", "remember"] },
+    ],
+    starters: ["Summarize this chat for me", "Explain your last reply more simply", "What should I ask next?", "Did you miss anything important?"],
+    hint: "I'm right here! Ask me about anything in this chat.",
+  }],
+};
+
+export const GUIDE: Record<string, GuidePage> = { settings: SETTINGS, skills: SKILLS, rp: RP, login: LOGIN, chat: CHAT };
 
 export function guideTopic(context: Pick<HelpContext, "page" | "topic">): { page?: GuidePage; topic?: GuideTopic } {
   const page = GUIDE[context.page];

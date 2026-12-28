@@ -16,7 +16,7 @@ export PRISMA_HIDE_UPDATE_MESSAGE=1
 cd "$ROOT_DIR"
 
 if (($# == 0)) || [[ "$1" == --* && "$1" != --help ]]; then
-  MODE="dev"
+  MODE="prod"
 else
   MODE="$1"; shift
 fi
@@ -41,7 +41,7 @@ Dione.sh — set up, run and manage Dione
 Usage:
   ./Dione.sh [command] [options]
 
-With no command, Dione.sh runs `dev`. Before dev, prod, serve and build it
+With no command, Dione.sh runs `prod`, the fast optimized app. Before dev, prod, serve and build it
 prepares everything automatically and skips steps that are already done:
   1. checks Node.js (22+), npm (10+) and Python 3
   2. creates data/ (Dione keeps its own settings and secrets in data/config.json;
@@ -53,10 +53,12 @@ prepares everything automatically and skips steps that are already done:
      (seeding a brand-new database if a Prisma seed script is configured)
 
 App commands:
-  dev [--host HOST] [--port PORT] [--tunnel]
-      Set up, then run the development server. Defaults to http://127.0.0.1:3000.
   prod [--host HOST] [--port PORT] [--tunnel] [--no-build]
-      Set up, then run the production server; builds first when no build exists.
+      Set up, then run the optimized production app (the default). Rebuilds first
+      when there is no build or the source code changed since the last one.
+  dev [--host HOST] [--port PORT] [--tunnel]
+      Set up, then run the slower development server with hot reload, for
+      working on Dione's code. Defaults to http://127.0.0.1:3000.
   build
       Set up, then create a production build.
   setup
@@ -78,7 +80,7 @@ Options:
   --host HOST      Bind address. Use 0.0.0.0 only when LAN access is intended.
   --port PORT      Listening port. Defaults to 3000; dev picks a nearby free port.
   --tunnel         Also start a public Cloudflare Quick Tunnel (requires cloudflared).
-  --no-build       For prod, fail if a production build does not already exist.
+  --no-build       For prod, never build: fail without a build and run an outdated one as is.
   -h, --help       Show this help.
 
 Environment:
@@ -321,6 +323,16 @@ run_setup() {
   ok "${C_BOLD}Setup complete.${C_RESET}"
 }
 
+# Prints the first source file newer than the last production build, if any.
+build_outdated_by() {
+  local stamp="$ROOT_DIR/.next/BUILD_ID" paths=()
+  local candidate
+  for candidate in app components lib interface public proxy.ts next.config.ts tsconfig.json postcss.config.mjs package-lock.json prisma/schema.prisma; do
+    [[ -e "$ROOT_DIR/$candidate" ]] && paths+=("$ROOT_DIR/$candidate")
+  done
+  find "${paths[@]}" -type f -newer "$stamp" -print -quit 2>/dev/null
+}
+
 build_app() {
   step "Building Dione for production"
   npm run build || die "Production build failed. See the output above."
@@ -349,10 +361,21 @@ PY
 
 start_app() {
   local mode="$1" host="$2" requested_port="$3" tunnel="$4" no_build="$5"
-  if [[ "$mode" == "prod" && ! -f "$ROOT_DIR/.next/BUILD_ID" ]]; then
-    if [[ "$no_build" == "yes" ]]; then die "No production build found. Run './Dione.sh build' first."; fi
-    info "No production build found; building Dione now."
-    build_app
+  if [[ "$mode" == "prod" ]]; then
+    if [[ ! -f "$ROOT_DIR/.next/BUILD_ID" ]]; then
+      if [[ "$no_build" == "yes" ]]; then die "No production build found. Run './Dione.sh build' first."; fi
+      info "No production build found; building Dione now."
+      build_app
+    else
+      local changed
+      changed="$(build_outdated_by)"
+      if [[ -n "$changed" && "$no_build" == "yes" ]]; then
+        warn "The production build is older than ${changed#"$ROOT_DIR"/}; running it anyway (--no-build)."
+      elif [[ -n "$changed" ]]; then
+        info "Code changed since the last build (${changed#"$ROOT_DIR"/}); rebuilding."
+        build_app
+      fi
+    fi
   fi
   if [[ "$tunnel" == "yes" ]]; then command -v cloudflared >/dev/null 2>&1 || die "Install cloudflared or omit --tunnel."; fi
   step "Starting Dione"

@@ -69,7 +69,7 @@ export function WorkspacePanel({ open, tabRequest, onClose, conversationId, netw
       } catch (reason) { if (active) setError(reason instanceof Error ? reason.message : "Workspace unavailable"); }
     };
     void refresh();
-    const poll = tab === "Changes" ? window.setInterval(() => void refresh(), 5_000) : undefined;
+    const poll = tab === "Changes" ? window.setInterval(() => { if (!document.hidden) void refresh(); }, 5_000) : undefined;
     return () => { active = false; if (poll) window.clearInterval(poll); };
   }, [open, conversationId, nonce, tab, onCount]);
   const files = useMemo(() => Object.entries(data?.manifest?.files ?? {}), [data]);
