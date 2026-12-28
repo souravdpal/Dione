@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { Check, Copy, Sigma } from "lucide-react";
+import { Check, CheckSquare, Copy, Globe, LoaderCircle, Sigma, Square } from "lucide-react";
 import { isImageUrl, LinkArtifacts } from "./LinkArtifacts";
 import { imageResultMatches } from "@/lib/ai/image-relevance";
 import { ProtectedImage } from "./ProtectedImage";
@@ -427,7 +427,7 @@ function isHtmlSnippet(language: string, code: string) {
  */
 const galleryImageClass = "h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]";
 
-function renderInline(text: string, keyPrefix = "in", imageClassName?: string, imageSubject?: string): React.ReactNode[] {
+function renderInline(text: string, keyPrefix = "in", imageClassName?: string, imageSubject?: string, compactLinks = false): React.ReactNode[] {
   // Handle **bold** / ***bold italic*** spans that wrap inline code (e.g. **`Dione.sh`** or **`a` & `b`**)
   // before splitting on backticks, so stray `**` markers never leak into the rendered message.
   const wrappedBoldRegex = /(\*\*\*(?!\s)(?:[^*\n]|`[^`\n]+`)+?(?<!\s)\*\*\*|\*\*(?!\s)(?:[^*\n]|`[^`\n]+`)+?(?<!\s)\*\*)/g;
@@ -439,35 +439,35 @@ function renderInline(text: string, keyPrefix = "in", imageClassName?: string, i
     for (const m of text.matchAll(wrappedBoldRegex)) {
       const start = m.index ?? 0;
       if (start > last) {
-        out.push(...renderInline(text.slice(last, start), `${keyPrefix}-pre-${idxKey++}`, imageClassName, imageSubject));
+        out.push(...renderInline(text.slice(last, start), `${keyPrefix}-pre-${idxKey++}`, imageClassName, imageSubject, compactLinks));
       }
       const raw = m[0];
       if (raw.startsWith("***") && raw.endsWith("***")) {
         const inner = raw.slice(3, -3);
         out.push(
           <strong key={`${keyPrefix}-wbi-${idxKey++}`} className="font-semibold italic text-zinc-950 dark:text-white">
-            {renderInline(inner, `${keyPrefix}-wbii-${idxKey}`, imageClassName, imageSubject)}
+            {renderInline(inner, `${keyPrefix}-wbii-${idxKey}`, imageClassName, imageSubject, compactLinks)}
           </strong>
         );
       } else {
         const inner = raw.slice(2, -2);
         out.push(
           <strong key={`${keyPrefix}-wb-${idxKey++}`} className="font-semibold text-zinc-950 dark:text-white">
-            {renderInline(inner, `${keyPrefix}-wbi2-${idxKey}`, imageClassName, imageSubject)}
+            {renderInline(inner, `${keyPrefix}-wbi2-${idxKey}`, imageClassName, imageSubject, compactLinks)}
           </strong>
         );
       }
       last = start + raw.length;
     }
     if (last < text.length) {
-      out.push(...renderInline(text.slice(last), `${keyPrefix}-post-${idxKey++}`, imageClassName, imageSubject));
+      out.push(...renderInline(text.slice(last), `${keyPrefix}-post-${idxKey++}`, imageClassName, imageSubject, compactLinks));
     }
     return out;
   }
 
   // Split out inline code, explicit math ($...$ or \(...\)), and guessed LaTeX expressions first
   const tokenRegex =
-    /(`[^`\n]+`|\$[^$\n]+?\$|\\\([^\n]+?\\\)|\\(?:frac|dfrac|sqrt|sum|int|lim|prod)\s*(?:_\{[^}]+\})?(?:\^\{[^}]+\})?(?:\{[^}]*\}){0,2}(?:\([^)]*\))?(?:\s*[=<>+\-*/]\s*[^\s,;]+)*|\\(?:alpha|beta|gamma|delta|theta|pi|sigma|lambda|omega|Delta|Sigma|Omega|infty|approx|neq|leq|geq|pm|times|cdot|to|rightarrow|Rightarrow)\b)/g;
+    /(`[^`\n]+`|\$(?=\S)(?:\\\$|[^$\n])+?(?<=\S)\$(?!\d)|\\\((?:[^\n\\]|\\(?!\)))+?\\\)|\\(?:frac|dfrac|sqrt|sum|int|lim|prod)\s*(?:_\{[^}]+\})?(?:\^\{[^}]+\})?(?:\{[^}]*\}){0,2}(?:\([^)]*\))?(?:\s*[=<>+\-*/]\s*[^\s,;]+)*|\\(?:alpha|beta|gamma|delta|theta|pi|sigma|lambda|omega|Delta|Sigma|Omega|infty|approx|neq|leq|geq|pm|times|cdot|to|rightarrow|Rightarrow)\b)/g;
 
   const segments: React.ReactNode[] = [];
   let lastIdx = 0;
@@ -476,7 +476,7 @@ function renderInline(text: string, keyPrefix = "in", imageClassName?: string, i
   for (const match of text.matchAll(tokenRegex)) {
     const idx = match.index ?? 0;
     if (idx > lastIdx) {
-      segments.push(...renderTextFormatting(text.slice(lastIdx, idx), `${keyPrefix}-t-${segKey++}`, imageClassName, imageSubject));
+      segments.push(...renderTextFormatting(text.slice(lastIdx, idx), `${keyPrefix}-t-${segKey++}`, imageClassName, imageSubject, compactLinks));
     }
 
     const token = match[0];
@@ -502,7 +502,7 @@ function renderInline(text: string, keyPrefix = "in", imageClassName?: string, i
   }
 
   if (lastIdx < text.length) {
-    segments.push(...renderTextFormatting(text.slice(lastIdx), `${keyPrefix}-t-${segKey++}`, imageClassName, imageSubject));
+    segments.push(...renderTextFormatting(text.slice(lastIdx), `${keyPrefix}-t-${segKey++}`, imageClassName, imageSubject, compactLinks));
   }
 
   return segments;
@@ -514,27 +514,68 @@ function renderInline(text: string, keyPrefix = "in", imageClassName?: string, i
  * ![alt](url), markdown links [text](url), and bare URLs.
  */
 function trimUrlPunctuation(rawUrl: string) {
-  let cleanUrl = rawUrl.replace(/[.,;!?]+$/, "");
+  let cleanUrl = rawUrl.replace(/[.,;:!?'"*_>\]]+$/, "");
   while (cleanUrl.endsWith(")")) {
     const opens = (cleanUrl.match(/\(/g) ?? []).length;
     const closes = (cleanUrl.match(/\)/g) ?? []).length;
     if (closes <= opens) break;
     cleanUrl = cleanUrl.slice(0, -1);
+    cleanUrl = cleanUrl.replace(/[.,;:!?'"*_>\]]+$/, "");
   }
   return { cleanUrl, trailing: rawUrl.slice(cleanUrl.length) };
 }
 
-function renderTextFormatting(text: string, keyPrefix: string, imageClassName?: string, imageSubject?: string): React.ReactNode[] {
-  // Sanitize Markdown autolinks <https://...> into clean domain links (strips < >, prevents broken hrefs)
-  text = text.replace(/<(https?:\/\/[^\s>]+)>/g, (_, rawUrl: string) => {
-    const clean = rawUrl.replace(/[)>.,;]+$/, "");
-    try {
-      const host = new URL(clean).hostname.replace(/^www\./, "");
-      return `[${host}](${clean})`;
-    } catch {
-      return clean;
-    }
+/** Returns a safe http(s) href without autolink brackets or trailing sentence punctuation, or "" when invalid. */
+export function sanitizeHref(rawUrl: string): string {
+  const unwrapped = rawUrl.trim().replace(/^&lt;|&gt;$/g, "").replace(/^<+|>+$/g, "");
+  if (unwrapped.startsWith("/")) return unwrapped;
+  const { cleanUrl } = trimUrlPunctuation(unwrapped);
+  try {
+    const url = new URL(cleanUrl);
+    return url.protocol === "http:" || url.protocol === "https:" ? cleanUrl : "";
+  } catch {
+    return "";
+  }
+}
+
+function linkHost(href: string) {
+  try {
+    return new URL(href).hostname.replace(/^www\./, "");
+  } catch {
+    return href;
+  }
+}
+
+const linkCls = "underline decoration-zinc-400 underline-offset-2 hover:text-violet-500 dark:hover:text-violet-300 transition-colors";
+
+function DomainPill({ href, label }: { href: string; label?: string }) {
+  const host = linkHost(href);
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={label && label !== host ? `${label} — ${href}` : href}
+      className="mx-0.5 inline-flex max-w-[16rem] items-center gap-1 rounded-full border border-zinc-300/70 bg-zinc-100 px-2 py-0.5 align-middle text-[11px] font-medium text-zinc-700 no-underline transition hover:border-violet-400/60 hover:text-zinc-950 dark:border-white/10 dark:bg-white/[0.06] dark:text-zinc-200 dark:hover:text-white"
+    >
+      <Globe className="h-3 w-3 shrink-0 opacity-70" />
+      <span className="truncate">{host}</span>
+    </a>
+  );
+}
+
+function looksLikeUrl(label: string) {
+  return /^(?:https?:\/\/|www\.)\S+$/i.test(label.trim());
+}
+
+function renderTextFormatting(text: string, keyPrefix: string, imageClassName?: string, imageSubject?: string, compactLinks = false): React.ReactNode[] {
+  // Markdown autolinks (<https://...>, including HTML-escaped ones) become clean domain links.
+  text = text.replace(/(?:<|&lt;)(https?:\/\/[^\s<>]+?)(?:>|&gt;)/g, (_, rawUrl: string) => {
+    const clean = sanitizeHref(rawUrl);
+    return clean ? `[${linkHost(clean)}](${clean})` : rawUrl;
   });
+  // `[label](<https://...>)` is valid CommonMark; unwrap it so the link regex below sees a plain URL.
+  text = text.replace(/\]\(\s*<(https?:\/\/[^\s<>]+)>\s*\)/g, "]($1)");
 
   const formatRegex =
     /(\*\*\*(.+?)\*\*\*|\*\*(.+?)\*\*|\*([^*\n]+?)\*|!\[([^\]]*)\]\((https?:\/\/(?:[^()\s]|\([^()\s]*\))+|\/[^\s)]*)\)|\[(?!\!\[)([^\]]+)\]\((https?:\/\/(?:[^()\s]|\([^()\s]*\))+|\/[^\s)]*)\)|(https?:\/\/(?:[^()\s]|\([^()\s]*\))+)|\[!\[([^\]]*)\]\((https?:\/\/(?:[^()\s]|\([^()\s]*\))+|\/[^\s)]*)\)\]\((https?:\/\/(?:[^()\s]|\([^()\s]*\))+|\/[^\s)]*)\))/g;
@@ -575,14 +616,13 @@ function renderTextFormatting(text: string, keyPrefix: string, imageClassName?: 
     } else if (match[2]) {
       out.push(
         <strong key={`${keyPrefix}-bi-${k++}`} className="font-semibold italic text-zinc-950 dark:text-white">
-          {match[2]}
+          {renderTextFormatting(match[2], `${keyPrefix}-bin-${k}`, imageClassName, imageSubject, compactLinks)}
         </strong>
       );
     } else if (match[3]) {
-      // Regex match for **anything inside two stars**
       out.push(
         <strong key={`${keyPrefix}-b-${k++}`} className="font-semibold text-zinc-950 dark:text-white">
-          {match[3]}
+          {renderTextFormatting(match[3], `${keyPrefix}-bn-${k}`, imageClassName, imageSubject, compactLinks)}
         </strong>
       );
     } else if (match[4]) {
@@ -610,40 +650,39 @@ function renderTextFormatting(text: string, keyPrefix: string, imageClassName?: 
         />
       );
     } else if (match[7] && match[8]) {
-      if (isImageUrl(match[8])) {
-        if (imageSubject && !imageResultMatches(imageSubject, { title: match[7], url: match[8], imageUrl: match[8] })) {
+      const href = sanitizeHref(match[8]);
+      if (href && isImageUrl(href)) {
+        if (imageSubject && !imageResultMatches(imageSubject, { title: match[7], url: href, imageUrl: href })) {
           out.push(match[7]);
           lastIndex = idx + match[0].length;
           continue;
         }
-        out.push(<ProtectedImage key={`${keyPrefix}-linkedimage-${k++}`} src={match[8]} alt={match[7]} recoveryQuery={imageSubject} className={imageClassName ?? "my-2 inline-block max-h-[420px] w-auto max-w-full rounded-2xl border border-zinc-200 object-contain align-middle shadow-sm dark:border-zinc-800"} fallbackClassName={imageClassName ? "h-full w-full" : "my-2 inline-flex h-40 w-56 rounded-2xl"} inline />);
+        out.push(<ProtectedImage key={`${keyPrefix}-linkedimage-${k++}`} src={href} alt={match[7]} recoveryQuery={imageSubject} className={imageClassName ?? "my-2 inline-block max-h-[420px] w-auto max-w-full rounded-2xl border border-zinc-200 object-contain align-middle shadow-sm dark:border-zinc-800"} fallbackClassName={imageClassName ? "h-full w-full" : "my-2 inline-flex h-40 w-56 rounded-2xl"} inline />);
+      } else if (!href) {
+        pushText(match[7]);
+      } else if (compactLinks && (looksLikeUrl(match[7]) || match[7].length > 48)) {
+        out.push(<DomainPill key={`${keyPrefix}-pill-${k++}`} href={href} label={match[7]} />);
       } else out.push(
-        <a
-          key={`${keyPrefix}-a-${k++}`}
-          href={match[8]}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="underline decoration-zinc-400 underline-offset-2 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors"
-        >
-          {match[7]}
+        <a key={`${keyPrefix}-a-${k++}`} href={href} target="_blank" rel="noopener noreferrer" className={linkCls}>
+          {looksLikeUrl(match[7]) ? linkHost(href) : match[7]}
         </a>
       );
     } else if (match[9]) {
-      const { cleanUrl, trailing } = trimUrlPunctuation(match[9]);
-      if (isImageUrl(cleanUrl)) {
+      const { trailing } = trimUrlPunctuation(match[9]);
+      const cleanUrl = sanitizeHref(match[9]);
+      if (!cleanUrl) {
+        pushText(match[9]);
+      } else if (isImageUrl(cleanUrl)) {
         if (imageSubject && !imageResultMatches(imageSubject, { title: "", url: cleanUrl, imageUrl: cleanUrl })) {
           lastIndex = idx + match[0].length;
           continue;
         }
         out.push(<React.Fragment key={`${keyPrefix}-bareimage-${k++}`}><ProtectedImage src={cleanUrl} alt="Image in Dione's response" recoveryQuery={imageSubject} className={imageClassName ?? "my-2 inline-block max-h-[420px] w-auto max-w-full rounded-2xl border border-zinc-200 object-contain align-middle shadow-sm dark:border-zinc-800"} fallbackClassName={imageClassName ? "h-full w-full" : "my-2 inline-flex h-40 w-56 rounded-2xl"} inline />{trailing}</React.Fragment>);
+      } else if (compactLinks || cleanUrl.length > 80) {
+        out.push(<React.Fragment key={`${keyPrefix}-urlpill-${k++}`}><DomainPill href={cleanUrl} />{trailing}</React.Fragment>);
       } else out.push(
         <React.Fragment key={`${keyPrefix}-url-${k++}`}>
-          <a
-            href={cleanUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="underline decoration-zinc-400 underline-offset-2 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors break-all"
-          >
+          <a href={cleanUrl} target="_blank" rel="noopener noreferrer" className={`${linkCls} break-all`}>
             {cleanUrl}
           </a>
           {trailing}
@@ -685,7 +724,39 @@ function renderImageGrid(items: string[], key: string, imageSubject?: string) {
   );
 }
 
+type TaskState = "todo" | "doing" | "done";
+
+function parseTaskItem(item: string): { state: TaskState; text: string } | null {
+  const match = item.match(/^\[( |x|X|\/|-|~)\]\s+([\s\S]*)$/);
+  if (!match) return null;
+  const marker = match[1];
+  return { state: marker === " " ? "todo" : marker === "x" || marker === "X" ? "done" : "doing", text: match[2] };
+}
+
+function renderTaskList(items: string[], key: string, imageSubject?: string): React.ReactNode {
+  return (
+    <ul key={key} className="my-1.5 space-y-1" role="list">
+      {items.map((item, index) => {
+        const task = parseTaskItem(item) ?? { state: "todo" as const, text: item };
+        const Icon = task.state === "done" ? CheckSquare : task.state === "doing" ? LoaderCircle : Square;
+        return (
+          <li key={`${key}-task-${index}`} className="flex items-start gap-2">
+            <Icon
+              aria-label={task.state === "done" ? "Done" : task.state === "doing" ? "In progress" : "To do"}
+              className={`mt-[0.3em] h-3.5 w-3.5 shrink-0 ${task.state === "done" ? "text-emerald-500 dark:text-emerald-400" : task.state === "doing" ? "animate-spin text-violet-500 [animation-duration:2.4s] dark:text-violet-300" : "text-zinc-400"}`}
+            />
+            <span className={task.state === "done" ? "text-zinc-500 line-through decoration-zinc-400/60 dark:text-zinc-400" : ""}>
+              {renderInline(task.text, `${key}-task-${index}`, undefined, imageSubject)}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 function renderListItems(items: string[], key: string, ordered: boolean, imageSubject?: string): React.ReactNode {
+  if (!ordered && items.length > 0 && items.every((item) => parseTaskItem(item))) return renderTaskList(items, key, imageSubject);
   if (items.length > 1 && items.every(imageOnlyListItem)) return renderImageGrid(items, `${key}-gallery`, imageSubject);
 
   const listItems: React.ReactNode[] = [];
@@ -709,17 +780,49 @@ function renderListItems(items: string[], key: string, ordered: boolean, imageSu
   return <Tag key={key} className={`${ordered ? "list-decimal" : "list-disc"} my-1.5 ml-5 space-y-1 marker:text-zinc-400`}>{listItems}</Tag>;
 }
 
-function renderTable(lines: string[], keyPrefix: string, imageSubject?: string): React.ReactNode {
-  const parseRow = (row: string) =>
-    row
-      .trim()
-      .replace(/^\|/, "")
-      .replace(/\|$/, "")
-      .split("|")
-      .map((cell) => cell.trim());
+/** Splits a Markdown table row on `|`, ignoring pipes inside code spans, inline math, and `\|` escapes. */
+export function splitTableRow(row: string): string[] {
+  const body = row.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "");
+  const cells: string[] = [];
+  let current = "";
+  let inCode = false;
+  let inDollar = false;
+  let inParenMath = false;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    const next = body[i + 1];
+    if (ch === "\\" && next === "|") { current += "|"; i++; continue; }
+    if (ch === "\\" && next === "(" && !inCode) { inParenMath = true; current += "\\("; i++; continue; }
+    if (ch === "\\" && next === ")" && !inCode) { inParenMath = false; current += "\\)"; i++; continue; }
+    if (ch === "`" && !inDollar && !inParenMath) inCode = !inCode;
+    else if (ch === "$" && !inCode && !inParenMath && body[i - 1] !== "\\") inDollar = !inDollar;
+    if (ch === "|" && !inCode && !inDollar && !inParenMath) {
+      cells.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  cells.push(current.trim());
+  return cells;
+}
 
-  const headers = parseRow(lines[0]);
-  const rows = lines.slice(2).map(parseRow);
+function renderTableCell(cell: string, keyPrefix: string, imageSubject?: string): React.ReactNode {
+  const lines = cell.split(/\s*<br\s*\/?>\s*/i).filter((line, index, all) => line || all.length === 1);
+  return lines.map((line, index) => (
+    <React.Fragment key={`${keyPrefix}-l-${index}`}>
+      {index > 0 && <br />}
+      {renderInline(line, `${keyPrefix}-l-${index}`, undefined, imageSubject, true)}
+    </React.Fragment>
+  ));
+}
+
+function renderTable(lines: string[], keyPrefix: string, imageSubject?: string): React.ReactNode {
+  const headers = splitTableRow(lines[0]);
+  const rows = lines.slice(2).map((row) => {
+    const cells = splitTableRow(row);
+    return cells.length < headers.length ? [...cells, ...Array<string>(headers.length - cells.length).fill("")] : cells;
+  });
 
   return (
     <div key={keyPrefix} className="my-3 overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-800">
@@ -728,7 +831,7 @@ function renderTable(lines: string[], keyPrefix: string, imageSubject?: string):
           <tr>
             {headers.map((h, i) => (
               <th key={i} className="px-3.5 py-2 font-semibold border-b border-zinc-200 dark:border-zinc-700">
-                {renderInline(h, `${keyPrefix}-th-${i}`, undefined, imageSubject)}
+                {renderTableCell(h, `${keyPrefix}-th-${i}`, imageSubject)}
               </th>
             ))}
           </tr>
@@ -738,7 +841,7 @@ function renderTable(lines: string[], keyPrefix: string, imageSubject?: string):
             <tr key={rIdx} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40 transition-colors">
               {cells.map((cell, cIdx) => (
                 <td key={cIdx} className="px-3.5 py-2 text-zinc-700 dark:text-zinc-300">
-                  {renderInline(cell, `${keyPrefix}-td-${rIdx}-${cIdx}`, undefined, imageSubject)}
+                  {renderTableCell(cell, `${keyPrefix}-td-${rIdx}-${cIdx}`, imageSubject)}
                 </td>
               ))}
             </tr>
@@ -827,10 +930,30 @@ function splitMarkdownAndRawVisuals(content: string): ContentChunk[] {
   return chunks;
 }
 
+/**
+ * `$$x$$` / `\[x\]` only render as display blocks when they own their line(s). Inside a table row,
+ * list item, or sentence they become inline math so the surrounding structure stays intact.
+ */
+function inlineEmbeddedDisplayMath(content: string): string {
+  let inFence = false;
+  return content.split("\n").map((line) => {
+    if (/^\s*```/.test(line)) {
+      inFence = !inFence;
+      return line;
+    }
+    if (inFence) return line;
+    const trimmed = line.trim();
+    if (/^\$\$[\s\S]*\$\$$/.test(trimmed) || /^\\\[[\s\S]*\\\]$/.test(trimmed)) return line;
+    return line
+      .replace(/\$\$([^$\n]+?)\$\$/g, (_, tex: string) => `$${tex.trim()}$`)
+      .replace(/\\\[([^\n]+?)\\\]/g, (_, tex: string) => `\\(${tex.trim()}\\)`);
+  }).join("\n");
+}
+
 export function RichMessageContent({ content, isStreaming = false, imageSubject }: RichMessageContentProps) {
-  const displayContent = content
+  const displayContent = inlineEmbeddedDisplayMath(content
     .replace(/\\r\\n|\\n/g, "\n")
-    .replace(/\\([`*])/g, "$1");
+    .replace(/\\([`*])/g, "$1"));
   if (!isStreaming && isHtmlSnippet("", displayContent)) {
     const htmlArtifact = { kind: "html" as const, label: "HTML preview", content: displayContent, height: 420 };
     return (

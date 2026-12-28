@@ -73,7 +73,7 @@ export function ActivityCard({
   active = false,
 }: ActivityCardProps) {
   const [expanded, setExpanded] = useState(false);
-  const [now, setNow] = useState(() => Date.now());
+  const [now, setNow] = useState(0);
   const [verbIndex, setVerbIndex] = useState(0);
 
   const entries: ChatActivityFeedItem[] = useMemo(
@@ -103,6 +103,7 @@ export function ActivityCard({
 
   useEffect(() => {
     if (!active) return;
+    setNow(Date.now());
     const tick = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(tick);
   }, [active]);

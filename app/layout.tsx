@@ -13,9 +13,13 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  icons: { icon: [{ url: "/hina-avatar.svg?v=10", type: "image/svg+xml" }], apple: "/hina-icon.png?v=10" },
+  icons: {
+    icon: [{ url: "/hina-icon.png?v=11", type: "image/png", sizes: "192x192" }],
+    shortcut: "/hina-icon.png?v=11",
+    apple: "/hina-icon.png?v=11",
+  },
   title: "Dione — Chat",
-  description: "Modern responsive AI chat interface with LaTeX, rich formatting, and dark/light modes.",
+  description: "Dione, a private AI workspace and coding agent with research, vision, and rich formatting.",
 };
 
 export const viewport: Viewport = {
@@ -23,6 +27,7 @@ export const viewport: Viewport = {
   initialScale: 1,
   maximumScale: 1,
   viewportFit: "cover",
+  themeColor: "#07070c",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

@@ -31,8 +31,7 @@ import { ActivityCard } from "./ActivityCard";
 import { downloadChatMarkdown } from "@/lib/export-chat";
 import { applyFontSettings, loadFontSettings } from "@/lib/font-settings";
 import { ModeSelector } from "./ModeSelector";
-import { getSettings, saveSetting, SaveSettingResult } from "./settingsApi";
-import { SettingsModal } from "./SettingsModal";
+import { getSettings } from "./settingsApi";
 import { PcExplorerModal } from "./PcExplorerModal";
 import { SearchPanel } from "./SearchPanel";
 import { WorkspacePanel } from "./WorkspacePanel";
@@ -230,7 +229,6 @@ export function ChatWorkspace() {
   const isDark = useSyncExternalStore(subscribeTheme, getThemeSnapshot, () => false);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [settings, setSettings] = useState<ChatSettings>(DEFAULT_CHAT_SETTINGS);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [downloadsOpen, setDownloadsOpen] = useState(false);
   const [workspaceCount, setWorkspaceCount] = useState(0);
@@ -402,14 +400,6 @@ export function ChatWorkspace() {
       router.replace("/login");
       router.refresh();
     }
-  };
-
-  const handleSaveSettings = async (next: ChatSettings): Promise<SaveSettingResult> => {
-    const res = await saveSetting(next);
-    if (res?.ok) {
-      setSettings(normalizeChatSettings(res.settings ?? next));
-    }
-    return res;
   };
 
   const toggleTheme = () => {
@@ -1567,13 +1557,6 @@ export function ChatWorkspace() {
       <WorkspacePanel open={workspaceOpen} onClose={() => setWorkspaceOpen(false)} conversationId={activeSession.id} networkPolicy={settings.sandboxNetworkPolicy} onCount={setWorkspaceCount} />
       <DownloadsLibraryModal open={downloadsOpen} onClose={() => setDownloadsOpen(false)} onReopen={() => setDownloadsOpen(true)} />
 
-      {settingsOpen && (
-        <SettingsModal
-          initialSettings={settings}
-          onSave={handleSaveSettings}
-          onClose={() => setSettingsOpen(false)}
-        />
-      )}
       <SearchPanel open={searchOpen} initialQuery={input} onClose={() => setSearchOpen(false)} />
       <PcExplorerModal open={pcOpen} onClose={() => setPcOpen(false)} onAskAbout={(prompt) => setInput(prompt)} />
 

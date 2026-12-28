@@ -5,6 +5,8 @@ export interface ChatSettings {
   decisionApiUrl: string;
   decisionApiKey: string;
   decisionModel: string;
+  /** Secondary model on the primary endpoint, used after the primary keeps failing with rate limits or outages. */
+  fallbackModel: string;
   sandboxNetworkPolicy: "off" | "ask" | "allow";
   hostReadonlyPaths: string[];
   maxToolRounds: number;

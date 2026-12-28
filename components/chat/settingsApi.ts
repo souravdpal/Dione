@@ -11,16 +11,21 @@ import {
 
 export type { GetSettingsResult, SaveSettingResult };
 
+const SECRET_SETTING_KEYS = [
+  "apiKey",
+  "rpApiKey",
+  "decisionApiKey",
+  "speechApiKey",
+  "transcriptionApiKey",
+  "searchApiKey",
+  "imageApiKey",
+] as const satisfies readonly (keyof ChatSettings)[];
+
+/** Browser cache copy with every credential and the private persona removed. */
 function cacheableSettings(settings: ChatSettings): ChatSettings {
-  return {
-    ...settings,
-    apiKey: "",
-    speechApiKey: "",
-    transcriptionApiKey: "",
-    searchApiKey: "",
-    imageApiKey: "",
-    personaPrompt: "",
-  };
+  const safe: ChatSettings = { ...settings, personaPrompt: "" };
+  for (const key of SECRET_SETTING_KEYS) safe[key] = "";
+  return safe;
 }
 
 /**

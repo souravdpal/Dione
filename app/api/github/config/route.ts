@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { getSessionUser } from "@/lib/auth/session";
+import { isHostPcOwner } from "@/lib/pc-bridge";
 
 const CFG_PATH = path.join(os.homedir(), ".hina_github.json");
 
@@ -21,18 +23,32 @@ function readCfg(): GithubCfg {
   }
 }
 
+/** The bot identity file is machine-wide, so only the configured host owner may change it when one is set. */
+function canWriteHostConfig(userId: number) {
+  return !process.env.HINA_PC_OWNER_USER_ID?.trim() || isHostPcOwner(userId);
+}
+
 export async function GET() {
+  const user = await getSessionUser();
+  if (!user) return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   const c = readCfg();
   return NextResponse.json({
+    ok: true,
     botName: c.botName || "Dione",
     username: c.username || "",
     email: c.email || "",
     coAuthor: c.coAuthor || "",
     hasToken: Boolean(c.token && c.token.trim().length > 8),
-  });
+    canEdit: canWriteHostConfig(user.id),
+  }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function POST(req: Request) {
+  const user = await getSessionUser();
+  if (!user) return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
+  if (!canWriteHostConfig(user.id)) {
+    return NextResponse.json({ ok: false, error: "Only the host owner can change the GitHub bot identity." }, { status: 403 });
+  }
   const body = (await req.json().catch(() => ({}))) as Partial<GithubCfg>;
   const prev = readCfg();
   const next: GithubCfg = {
