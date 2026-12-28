@@ -25,7 +25,7 @@ export async function POST(request: Request) {
 
   try {
     const res = info.risk === "low"
-      ? { exitCode: 0, ...(await runReadOnlyCmd(command, body.cwd, roots)) }
+      ? await runReadOnlyCmd(command, body.cwd, roots)
       : await runApprovedHostCmd(command, body.cwd, roots);
     return NextResponse.json({ ok: res.exitCode === 0, ...info, ...res });
   } catch (err) {

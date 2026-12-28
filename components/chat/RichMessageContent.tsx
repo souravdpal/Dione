@@ -525,6 +525,17 @@ function trimUrlPunctuation(rawUrl: string) {
 }
 
 function renderTextFormatting(text: string, keyPrefix: string, imageClassName?: string, imageSubject?: string): React.ReactNode[] {
+  // Sanitize Markdown autolinks <https://...> into clean domain links (strips < >, prevents broken hrefs)
+  text = text.replace(/<(https?:\/\/[^\s>]+)>/g, (_, rawUrl: string) => {
+    const clean = rawUrl.replace(/[)>.,;]+$/, "");
+    try {
+      const host = new URL(clean).hostname.replace(/^www\./, "");
+      return `[${host}](${clean})`;
+    } catch {
+      return clean;
+    }
+  });
+
   const formatRegex =
     /(\*\*\*(.+?)\*\*\*|\*\*(.+?)\*\*|\*([^*\n]+?)\*|!\[([^\]]*)\]\((https?:\/\/(?:[^()\s]|\([^()\s]*\))+|\/[^\s)]*)\)|\[(?!\!\[)([^\]]+)\]\((https?:\/\/(?:[^()\s]|\([^()\s]*\))+|\/[^\s)]*)\)|(https?:\/\/(?:[^()\s]|\([^()\s]*\))+)|\[!\[([^\]]*)\]\((https?:\/\/(?:[^()\s]|\([^()\s]*\))+|\/[^\s)]*)\)\]\((https?:\/\/(?:[^()\s]|\([^()\s]*\))+|\/[^\s)]*)\))/g;
 

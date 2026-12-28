@@ -901,6 +901,10 @@ export function ChatWorkspace() {
     activeChatRequestRef.current = requestController;
 
     try {
+      const lastUserIdx = activeSession.messages.findLastIndex((m) => m.id === lastUserMessage.id);
+      if (lastUserIdx >= 0) {
+        await fetch("/api/chat/truncate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: targetSessionId, keepCount: lastUserIdx + 1 }) }).catch(() => {});
+      }
       const fullResponse = await ai(lastUserMessage.content, modeForReply, {
         id: targetSessionId,
         title: activeSession.title,
@@ -920,7 +924,11 @@ export function ChatWorkspace() {
       setSessions((prev) =>
         prev.map((session) =>
           session.id === targetSessionId
-            ? { ...session, messages: [...session.messages, placeholder] }
+            ? (() => {
+                const idx = session.messages.findLastIndex((m) => m.role === "user");
+                const base = idx >= 0 ? session.messages.slice(0, idx + 1) : session.messages;
+                return { ...session, messages: [...base, placeholder] };
+              })()
             : session
         )
       );
@@ -1105,13 +1113,18 @@ export function ChatWorkspace() {
     }).catch(() => {});
   };
 
-  const handleEditUserMessage = (messageId: string, nextContent: string) => {
+  const handleEditUserMessage = async (messageId: string, nextContent: string) => {
     if (isWaitingForResponse || streamingMessageId) return;
     const targetIndex = activeSession.messages.findIndex((m) => m.id === messageId && m.role === "user");
     if (targetIndex < 0) return;
     const trimmedMessages = activeSession.messages.slice(0, targetIndex);
     const updatedSession: ChatSession = { ...activeSession, messages: trimmedMessages };
     setSessions((prev) => prev.map((s) => (s.id === activeSession.id ? updatedSession : s)));
+    await fetch("/api/chat/truncate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sessionId: activeSession.id, keepCount: targetIndex }),
+    }).catch(() => {});
     submitQuery(nextContent, activeSession.mode, { session: updatedSession });
   };
 

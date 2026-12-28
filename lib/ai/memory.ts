@@ -743,3 +743,18 @@ export function searchOtherModeContext(userId: number, query: string, mode: stri
     return true;
   }).slice(0, boundedLimit * 2);
 }
+
+export function truncateSessionMessages(userId: number, sessionId: string, keepCount: number): number {
+  const db = getDatabase();
+  const safeKeep = Math.max(0, Math.floor(keepCount));
+  const ids = db.prepare(
+    "SELECT id FROM chat_messages WHERE user_id = ? AND session_id = ? ORDER BY id ASC"
+  ).all(userId, sessionId) as { id: number }[];
+  if (ids.length <= safeKeep) return 0;
+  const toDelete = ids.slice(safeKeep).map((r) => r.id);
+  const placeholders = toDelete.map(() => "?").join(",");
+  const info = db.prepare(
+    `DELETE FROM chat_messages WHERE user_id = ? AND session_id = ? AND id IN (${placeholders})`
+  ).run(userId, sessionId, ...toDelete);
+  return Number(info.changes ?? 0);
+}
