@@ -23,7 +23,9 @@ interface MessageBubbleProps {
   interactiveActive?: boolean;
   onRegenerate?: () => void;
   onContinue?: () => void;
-  onEdit?: (messageId: string, nextContent: string) => void;
+  onEdit?: (messageId: string, nextContent: string, options?: { branch?: boolean }) => void;
+  /** The message is saved server-side, so an edit can fork a new conversation from here. */
+  canBranch?: boolean;
   settings: ChatSettings;
   assistantName?: string;
   assistantImageUrl?: string;
@@ -73,6 +75,7 @@ export function MessageBubble({
   onRegenerate,
   onContinue,
   onEdit,
+  canBranch = false,
   settings,
   assistantName,
   assistantImageUrl,
@@ -161,11 +164,11 @@ export function MessageBubble({
 
   if (isUser) {
     const attachments = message.skillArtifacts?.filter((artifact) => artifact.kind === "file") ?? [];
-    const submitEdit = () => {
+    const submitEdit = (branch = false) => {
       const next = editDraft.trim();
       if (!next || !onEdit) return;
       setIsEditing(false);
-      onEdit(message.id, next);
+      onEdit(message.id, next, branch ? { branch: true } : undefined);
     };
     return (
       <div className="group flex justify-end gap-3">
@@ -199,9 +202,20 @@ export function MessageBubble({
                 >
                   Cancel
                 </button>
+                {canBranch && (
+                  <button
+                    type="button"
+                    onClick={() => submitEdit(true)}
+                    disabled={!editDraft.trim()}
+                    title="Keep this chat as it is and continue the edit in a new conversation"
+                    className="rounded-lg border border-white/15 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:bg-white/10 disabled:opacity-50 transition-colors"
+                  >
+                    Branch &amp; Send
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={submitEdit}
+                  onClick={() => submitEdit()}
                   disabled={!editDraft.trim()}
                   className="rounded-lg bg-indigo-500 px-3 py-1 text-xs font-semibold text-white hover:bg-indigo-400 disabled:opacity-50 transition-colors"
                 >

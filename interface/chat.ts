@@ -13,6 +13,8 @@ export type MessageRole = "user" | "assistant" | "system";
 
 export interface Message {
   id: string;
+  /** Row id in chat_messages once the server has persisted this message. */
+  dbId?: number;
   role: "user" | "assistant";
   content: string;
   timestamp: string;
@@ -26,6 +28,19 @@ export interface Message {
   skillArtifacts?: SkillGuiArtifact[];
   modelContext?: string;
   hideInChessRoom?: boolean;
+  /** The reply stopped before it finished (user stop, provider error, or lost connection). */
+  interrupted?: boolean;
+}
+
+/**
+ * Per-message state persisted beside the raw text in chat_messages.meta_json.
+ * It is conversation history only and never feeds long-term memory.
+ */
+export interface ChatMessageMeta {
+  activityFeed?: ChatActivityFeedItem[];
+  /** Web (not image) search results shown with the reply; image galleries live in the vision store. */
+  webSearches?: ChatSearchResults[];
+  interrupted?: boolean;
 }
 
 export type SkillGuiArtifact = {
@@ -213,6 +228,7 @@ export type ChatStreamEvent =
   | { type: "vision_action"; action: "open" | "save" | "reject"; searchId: string; resultId: string; index: number; title?: string }
   | { type: "permission_request"; id: string; title: string; action: string; commandOrPath: string; risk: "low" | "medium" | "high"; scope: "once" | "session" }
   | { type: "skill_artifact"; artifact: SkillGuiArtifact }
+  | { type: "message_saved"; role: "user" | "assistant"; dbId: number }
   | { type: "done"; response: string }
   | { type: "error"; error: string };
 

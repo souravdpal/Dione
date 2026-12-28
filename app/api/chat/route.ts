@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import { generateAIResponse } from "@/lib/ai/brain";
 import { getSessionUser } from "@/lib/auth/session";
-import { appendConversationMessage, getAgentTaskState, getChessGameState, getConversationMessages, getConversationSession, getPlayerHistoryMap, getRpCharacter, listConversations, saveChessGameState, setAgentTaskState } from "@/lib/ai/memory";
-import { getVisionFeedbackProfile, getVisionSearchesForMessage, visionResultsForChat } from "@/lib/ai/vision/store";
+import { appendConversationMessage, getAgentTaskState, getChessGameState, getConversationMessages, getConversationSession, getRpCharacter, listConversations, saveChessGameState, setAgentTaskState, updateConversationMessageMeta } from "@/lib/ai/memory";
+import { createMessageMetaTracker } from "@/lib/ai/message-meta";
+import type { ChatStreamEvent } from "@/interface/chat";
+import { chatHistoryContext, loadChatMessages } from "@/lib/ai/chat-history";
 import { getSkillRegistry } from "@/lib/ai/skills";
 import { choosePersistentStockfishMove } from "@/lib/ai/chess-engine";
 import { gameStatus, legalMovesFrom, parseFen, playUci, sanHistory, squareIndex, squareName } from "@/components/chess/chess";
@@ -57,8 +59,7 @@ function publicChatError(error: unknown) {
 export async function GET() {
   const user = await getSessionUser();
   if (!user) return NextResponse.json({ error: "Please sign in to view chats." }, { status: 401 });
-  const playerHistory = getPlayerHistoryMap(user.id);
-  const visionProfile = getVisionFeedbackProfile(user.id);
+  const historyContext = chatHistoryContext(user.id);
   const conversations = listConversations(user.id).map((conversation) => {
     const chessState = getChessGameState(user.id, conversation.id);
     const rpCharacter = conversation.rp_character_id ? getRpCharacter(user.id, conversation.rp_character_id) : undefined;
@@ -72,31 +73,7 @@ export async function GET() {
       taskState: getAgentTaskState(user.id, conversation.id),
       updatedAt: conversation.updated_at,
       chessState: chessState ? { kind: "chess_board" as const, ...chessState } : undefined,
-      messages: getConversationMessages(user.id, conversation.id).map((message) => {
-        const searches = getVisionSearchesForMessage(user.id, conversation.id, message.id).map((searchSession) =>
-          visionResultsForChat(searchSession, visionProfile.savedIds)
-        );
-        const skillArtifacts = message.artifacts?.map((artifact) => {
-          if (artifact.kind !== "player" || !artifact.sourceUrl) return artifact;
-          const saved = playerHistory.get(artifact.sourceUrl);
-          if (!saved) return artifact;
-          return {
-            ...artifact,
-            ...(saved.title && saved.title !== "Video" ? { label: saved.title } : {}),
-            ...(saved.quality ? { quality: saved.quality } : {}),
-            ...(saved.resumeTime > 0 ? { resumeTime: saved.resumeTime } : {}),
-            ...(saved.duration > 0 ? { duration: saved.duration } : {}),
-          };
-        });
-        return {
-          id: `${message.role}-${message.id}`,
-          role: message.role,
-          content: message.content,
-          timestamp: new Date(`${message.created_at}Z`).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-          ...(searches.length ? { searches } : {}),
-          ...(skillArtifacts?.length ? { skillArtifacts } : {}),
-        };
-      }),
+      messages: loadChatMessages(user.id, conversation.id, historyContext),
     };
   });
   return NextResponse.json({ conversations, skills: await getSkillRegistry() });
@@ -279,14 +256,19 @@ export async function POST(request: Request) {
     const encoder = new TextEncoder();
     let cancelled = false;
     const generationController = new AbortController();
-    const pausedMessage = "Dione paused before confirming this task was complete. Your workspace and command logs are saved. Choose Continue to resume from the current files.";
+    const metaTracker = createMessageMetaTracker();
+    let assistantSaved = false;
     const recordInterrupted = (detail: string) => {
       try {
         setAgentTaskState(user.id, conversationId, "interrupted", detail.slice(0, 500));
-        const messages = getConversationMessages(user.id, conversationId);
+        if (assistantSaved) return;
+        const pausedMessage = metaTracker.usedTools()
+          ? "Dione paused before confirming this task was complete. Your workspace and command logs are saved. Choose Continue to resume from the current files."
+          : "This reply stopped before it finished. Use Regenerate to try again.";
+        const messages = getConversationMessages(user.id, conversationId, 1);
         const latest = messages[messages.length - 1];
-        if (latest?.role !== "assistant" || !latest.content.startsWith("Dione paused before confirming")) {
-          appendConversationMessage({ userId: user.id, sessionId: conversationId, role: "assistant", content: pausedMessage, title, mode });
+        if (latest?.role !== "assistant" || !latest.meta?.interrupted) {
+          appendConversationMessage({ userId: user.id, sessionId: conversationId, role: "assistant", content: pausedMessage, title, mode, rpCharacterId, meta: metaTracker.snapshot(true) });
         }
       } catch { /* A request can stop before its first user message is saved. */ }
     };
@@ -304,12 +286,17 @@ export async function POST(request: Request) {
           } catch { /* A transient database issue should not stop the response stream. */ }
         }, 15_000);
         heartbeat.unref?.();
-        const send = (event: unknown) => {
-          if (event && typeof event === "object" && "type" in event && event.type === "tool_start") {
+        const send = (event: ChatStreamEvent) => {
+          metaTracker.track(event);
+          if (event.type === "message_saved" && event.role === "assistant") {
+            assistantSaved = true;
+            try { updateConversationMessageMeta(user.id, conversationId, event.dbId, metaTracker.snapshot()); } catch { /* Meta is best-effort; the reply text is already saved. */ }
+          }
+          if (event.type === "tool_start") {
             try { setAgentTaskState(user.id, conversationId, "working", "Dione is using tools"); } catch { /* The user message may not be stored yet. */ }
           }
-          if (event && typeof event === "object" && "type" in event && event.type === "skill_artifact" && "artifact" in event) {
-            const artifact = event.artifact as Record<string, unknown>;
+          if (event.type === "skill_artifact") {
+            const artifact = event.artifact;
             if (artifact.kind === "chess_board" && typeof artifact.gameId === "string" && typeof artifact.fen === "string") {
               saveChessGameState(user.id, conversationId, {
                 gameId: artifact.gameId,

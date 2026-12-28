@@ -54,7 +54,14 @@ import {
   SkillGuiArtifact,
 } from "./types";
 
-type SubmitOptions = { session?: ChatSession; modelContext?: string; gameId?: string; hideUserInChessRoom?: boolean; silentPrompt?: boolean };
+type SubmitOptions = { session?: ChatSession; modelContext?: string; gameId?: string; hideUserInChessRoom?: boolean; silentPrompt?: boolean; files?: UploadedChatFile[] };
+
+function uploadsFromMessage(message: Message): UploadedChatFile[] {
+  return (message.skillArtifacts ?? []).flatMap((artifact) => {
+    if (artifact.kind !== "file" || !artifact.fileId || !artifact.url) return [];
+    return [{ id: artifact.fileId, filename: artifact.filename || artifact.label || "upload", size: artifact.size ?? 0, mimeType: artifact.mimeType || "application/octet-stream", url: artifact.url }];
+  });
+}
 type RpCharacterOption = { id: string; name: string; imageUrl: string; tagline: string };
 const CHESS_STORAGE_KEY = "hina-active-chess-games-v1";
 
@@ -641,6 +648,18 @@ export function ChatWorkspace() {
   };
 
   const applyAgentEvent = (sessionId: string, messageId: string, event: ChatStreamEvent) => {
+    if (event.type === "message_saved") {
+      setSessions((prev) => prev.map((session) => {
+        if (session.id !== sessionId) return session;
+        const replyIndex = session.messages.findIndex((message) => message.id === messageId);
+        const targetIndex = event.role === "assistant"
+          ? replyIndex
+          : session.messages.findLastIndex((message, index) => message.role === "user" && (replyIndex < 0 || index < replyIndex));
+        if (targetIndex < 0) return session;
+        return { ...session, messages: session.messages.map((message, index) => index === targetIndex ? { ...message, dbId: event.dbId } : message) };
+      }));
+      return;
+    }
     if (event.type === "task_state") {
       setSessions((prev) => prev.map((session) => session.id !== sessionId ? session : {
         ...session,
@@ -744,8 +763,24 @@ export function ChatWorkspace() {
     }));
   };
 
+  const markReplyFailed = (sessionId: string, messageId: string, aborted: boolean, error: unknown) => {
+    const detail = aborted ? "Stopped. Continue to resume from saved workspace files." : error instanceof Error ? error.message : "Something went wrong. Please try again.";
+    const content = aborted ? "Stopped by you." : detail;
+    setSessions((prev) => prev.map((session) => session.id !== sessionId ? session : {
+      ...session,
+      taskState: { status: "interrupted", updatedAt: new Date().toISOString(), detail },
+      messages: session.messages.map((message) => message.id !== messageId ? message : {
+        ...message,
+        content: message.content.trim() ? message.content : content,
+        activityStatus: undefined,
+        interrupted: true,
+        activityFeed: message.activityFeed?.map((item) => item.status === "running" ? { ...item, status: "error" as const } : item),
+      }),
+    }));
+  };
+
   const submitQuery = async (rawQuery: string, overrideMode?: ChatMode, options: SubmitOptions = {}) => {
-    const filesForMessage = attachedFiles;
+    const filesForMessage = options.files ?? attachedFiles;
     const typedQuery = rawQuery.trim();
     if ((!typedQuery && filesForMessage.length === 0) || isWaitingForResponse || streamingMessageId) return;
     const userQuery = typedQuery || `Please review the attached ${filesForMessage.length === 1 ? "file" : "files"}.`;
@@ -764,7 +799,7 @@ export function ChatWorkspace() {
       : targetSession.title;
     const allowCrossModeForMessage = allowCrossModeContext;
     setAllowCrossModeContext(false);
-    setAttachedFiles([]);
+    if (!options.files) setAttachedFiles([]);
     setFileError("");
     if (targetSession.id !== activeSession.id) setActiveSessionId(targetSession.id);
     setInput("");
@@ -849,22 +884,7 @@ export function ChatWorkspace() {
     } catch (err) {
       setStreamingMessageId(null);
       if (options.gameId) updateChessBoard(targetSessionId, options.gameId, (board) => ({ ...board, waitingForHina: false }));
-      if (requestController.signal.aborted) {
-        setSessions((prev) => prev.map((session) => session.id !== targetSessionId ? session : {
-          ...session,
-          taskState: { status: "interrupted", updatedAt: new Date().toISOString(), detail: "Stopped. Continue to resume from saved workspace files." },
-          messages: session.messages.map((message) => message.id === assistantMsgId ? { ...message, content: "Stopped by you.", activityStatus: undefined } : message),
-        }));
-        return;
-      }
-      const errText = err instanceof Error ? err.message : "Something went wrong. Please try again.";
-      setSessions((prev) =>
-        prev.map((session) =>
-          session.id === targetSessionId
-            ? { ...session, taskState: { status: "interrupted", updatedAt: new Date().toISOString(), detail: errText }, messages: session.messages.map((message) => message.id === assistantMsgId ? { ...message, content: errText, activityStatus: undefined } : message) }
-            : session
-        )
-      );
+      markReplyFailed(targetSessionId, assistantMsgId, requestController.signal.aborted, err);
     } finally {
       if (activeChatRequestRef.current === requestController) {
         activeChatRequestRef.current = null;
@@ -875,57 +895,54 @@ export function ChatWorkspace() {
 
   const handleRegenerateLast = async () => {
     if (isWaitingForResponse || streamingMessageId) return;
-    const lastUserMessage = [...activeSession.messages]
-      .reverse()
-      .find((m) => m.role === "user");
+    const session = activeSession;
+    const lastUserMessage = session.messages.findLast((m) => m.role === "user");
     if (!lastUserMessage) return;
 
-    const targetSessionId = activeSession.id;
-    const modeForReply = activeSession.mode;
-    const lastUserFiles: UploadedChatFile[] = (lastUserMessage.skillArtifacts ?? []).flatMap((artifact) => {
-      if (artifact.kind !== "file" || !artifact.fileId || !artifact.url) return [];
-      return [{ id: artifact.fileId, filename: artifact.filename || artifact.label || "upload", size: artifact.size ?? 0, mimeType: artifact.mimeType || "application/octet-stream", url: artifact.url }];
-    });
+    const targetSessionId = session.id;
+    const modeForReply = session.mode;
+    const lastUserFiles = uploadsFromMessage(lastUserMessage);
+    const board = lastChessBoard(session);
+    const modelContext = lastUserMessage.modelContext ?? (modeForReply === "chess" && board ? chessModelContext(board, false) : undefined);
+    const assistantMsgId = `assistant-${Date.now()}`;
+    const placeholder: Message = {
+      id: assistantMsgId,
+      role: "assistant",
+      content: "",
+      timestamp: formatTime(),
+      mode: modeForReply,
+      activityStatus: "Dione is thinking…",
+      activity: [],
+      searches: [],
+    };
+    // The server drops every reply after the latest user message before regenerating, so the UI mirrors that up front.
+    setSessions((prev) => prev.map((item) => {
+      if (item.id !== targetSessionId) return item;
+      const idx = item.messages.findLastIndex((m) => m.role === "user");
+      const base = idx >= 0 ? item.messages.slice(0, idx + 1) : item.messages;
+      return { ...item, taskState: { status: "running", updatedAt: new Date().toISOString(), detail: "Dione is working" }, messages: [...base, placeholder] };
+    }));
     setIsWaitingForResponse(true);
     const requestController = new AbortController();
     activeChatRequestRef.current = requestController;
 
     try {
-      const lastUserIdx = activeSession.messages.findLastIndex((m) => m.id === lastUserMessage.id);
-      if (lastUserIdx >= 0) {
-        await fetch("/api/chat/truncate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: targetSessionId, keepCount: lastUserIdx + 1 }) }).catch(() => {});
-      }
       const fullResponse = await ai(lastUserMessage.content, modeForReply, {
         id: targetSessionId,
-        title: activeSession.title,
+        title: session.title,
         regenerate: true,
-      }, false, undefined, lastUserMessage.modelContext ?? (modeForReply === "chess" && lastChessBoard(activeSession) ? chessModelContext(lastChessBoard(activeSession)!, false) : undefined), false, lastUserFiles, requestController.signal);
+        rpCharacterId: session.rpCharacterId,
+      }, false, (event) => applyAgentEvent(targetSessionId, assistantMsgId, event), modelContext, false, lastUserFiles, requestController.signal);
       setIsWaitingForResponse(false);
-
-      const assistantMsgId = `assistant-${Date.now()}`;
-      const placeholder: Message = {
-        id: assistantMsgId,
-        role: "assistant",
-        content: "",
-        timestamp: formatTime(),
-        mode: modeForReply,
-      };
-
-      setSessions((prev) =>
-        prev.map((session) =>
-          session.id === targetSessionId
-            ? (() => {
-                const idx = session.messages.findLastIndex((m) => m.role === "user");
-                const base = idx >= 0 ? session.messages.slice(0, idx + 1) : session.messages;
-                return { ...session, messages: [...base, placeholder] };
-              })()
-            : session
-        )
-      );
-
+      setSessions((prev) => prev.map((item) => item.id !== targetSessionId ? item : {
+        ...item,
+        messages: item.messages.map((message) => message.id === assistantMsgId ? { ...message, activityStatus: undefined } : message),
+      }));
       await streamTextIntoMessage(targetSessionId, assistantMsgId, fullResponse);
-    } catch {
+      if (settings.autoSpeak) void speakText(fullResponse, settings).catch(() => {});
+    } catch (err) {
       setStreamingMessageId(null);
+      markReplyFailed(targetSessionId, assistantMsgId, requestController.signal.aborted, err);
     } finally {
       if (activeChatRequestRef.current === requestController) {
         activeChatRequestRef.current = null;
@@ -1103,19 +1120,56 @@ export function ChatWorkspace() {
     }).catch(() => {});
   };
 
-  const handleEditUserMessage = async (messageId: string, nextContent: string) => {
+  const handleEditUserMessage = async (messageId: string, nextContent: string, editOptions: { branch?: boolean } = {}) => {
     if (isWaitingForResponse || streamingMessageId) return;
-    const targetIndex = activeSession.messages.findIndex((m) => m.id === messageId && m.role === "user");
+    const source = activeSession;
+    const targetIndex = source.messages.findIndex((m) => m.id === messageId && m.role === "user");
     if (targetIndex < 0) return;
-    const trimmedMessages = activeSession.messages.slice(0, targetIndex);
-    const updatedSession: ChatSession = { ...activeSession, messages: trimmedMessages };
-    setSessions((prev) => prev.map((s) => (s.id === activeSession.id ? updatedSession : s)));
+    const target = source.messages[targetIndex];
+    const files = uploadsFromMessage(target);
+
+    if (editOptions.branch) {
+      if (!target.dbId) return;
+      const branchTitle = `${source.title.replace(/\s+\(branch\)$/, "").slice(0, 100)} (branch)`;
+      try {
+        const response = await fetch("/api/chat/branch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sessionId: source.id, beforeMessageId: target.dbId, title: branchTitle }),
+        });
+        const body = await response.json().catch(() => ({})) as { ok?: boolean; error?: string; sessionId?: string; title?: string; messages?: Message[] };
+        if (!response.ok || !body.sessionId) throw new Error(body.error || "Could not branch this conversation.");
+        const branched: ChatSession = {
+          ...source,
+          id: body.sessionId,
+          title: body.title || branchTitle,
+          updatedAt: "Just now",
+          modeIsolated: true,
+          taskState: undefined,
+          messages: body.messages ?? [],
+        };
+        setSessions((prev) => [branched, ...prev]);
+        setActiveSessionId(branched.id);
+        void submitQuery(nextContent, source.mode, { session: branched, files });
+      } catch (error) {
+        setFileError(error instanceof Error ? error.message : "Could not branch this conversation.");
+      }
+      return;
+    }
+
+    const trimmedMessages = source.messages.slice(0, targetIndex);
+    const updatedSession: ChatSession = { ...source, messages: trimmedMessages };
+    setSessions((prev) => prev.map((s) => (s.id === source.id ? updatedSession : s)));
+    // Deleting by row id stays exact even when the browser holds local-only messages (errors, chess summaries).
+    const truncateBody = target.dbId
+      ? { sessionId: source.id, fromMessageId: target.dbId }
+      : { sessionId: source.id, keepCount: trimmedMessages.filter((m) => !m.internal).length };
     await fetch("/api/chat/truncate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sessionId: activeSession.id, keepCount: targetIndex }),
+      body: JSON.stringify(truncateBody),
     }).catch(() => {});
-    submitQuery(nextContent, activeSession.mode, { session: updatedSession });
+    void submitQuery(nextContent, source.mode, { session: updatedSession, files });
   };
 
   const handleComposerSend = (rawValue: string) => {
@@ -1523,6 +1577,7 @@ export function ChatWorkspace() {
                     onRegenerate={isLastAssistant ? handleRegenerateLast : undefined}
                     onContinue={isLastAssistant && activeSession.taskState?.status === "interrupted" ? handleContinueTask : undefined}
                     onEdit={msg.role === "user" && !isWaitingForResponse && !streamingMessageId ? handleEditUserMessage : undefined}
+                    canBranch={msg.role === "user" && Boolean(msg.dbId)}
                     onChessMove={(board, fen, move, mood, level) => handleChessMove(activeSession.id, board, fen, move, mood, level)}
                     onChessSettingsChange={(board, mood, level) => handleChessSettingsChange(activeSession.id, board, mood, level)}
                     onChessNewGame={() => startInlineChessGame(activeSession.id)}

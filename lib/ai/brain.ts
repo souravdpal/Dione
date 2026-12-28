@@ -13,6 +13,7 @@ import {
   getPlayerHistoryMap,
   removeRepliesAfterLatestUser,
   saveLongTermMemory,
+  memoryContentProblem,
   listLongTermMemories,
   deleteLongTermMemory,
   savePlayerProgress,
@@ -873,6 +874,8 @@ async function runModelTool(
     const importance = Number.isFinite(rawImportance) ? Math.max(1, Math.min(5, Math.round(rawImportance))) : 3;
     if (!entity || !attribute || !value || !content) return JSON.stringify({ ok: false, error: "A complete entity, attribute, value, and content are required." });
     if (mode !== "rp" && category === "roleplay") return JSON.stringify({ ok: false, error: "Roleplay memories can only be saved in RP mode." });
+    const memoryProblem = memoryContentProblem({ entity, attribute, value, content });
+    if (memoryProblem) return JSON.stringify({ ok: false, error: memoryProblem });
     return JSON.stringify({ ok: true, memory: saveLongTermMemory(userId, mode, { entity, attribute, value, content, category, importance }, visionContext?.rpCharacterId ?? "") });
   }
   if (toolCall.function.name === "list_long_term_memory") {
@@ -1117,16 +1120,20 @@ export async function generateAIResponse(input: {
     description: `${file.size} bytes`,
   }));
 
+  const saveUserMessage = () => {
+    const dbId = appendConversationMessage({ userId, sessionId: conversationId, role: "user", content: input.query, title, mode: input.mode, artifacts: uploadedFileArtifacts, rpCharacterId: input.rpCharacterId });
+    input.onEvent?.({ type: "message_saved", role: "user", dbId });
+  };
   if (input.regenerate) {
     removeRepliesAfterLatestUser(userId, conversationId);
   } else if (!input.silentPrompt) {
-    appendConversationMessage({ userId, sessionId: conversationId, role: "user", content: input.query, title, mode: input.mode, artifacts: uploadedFileArtifacts, rpCharacterId: input.rpCharacterId });
+    saveUserMessage();
   }
 
   const storedHistory = getConversationHistory(userId, conversationId, mode, isRp ? 80 : 16);
   const history = buildManagedHistory(storedHistory, isRp ? 24000 : 12000, isRp ? 80 : 16, isRp ? 16 : 8);
   if (!input.silentPrompt && (!history.length || history[history.length - 1].role !== "user")) {
-    appendConversationMessage({ userId, sessionId: conversationId, role: "user", content: input.query, title, mode: input.mode, artifacts: uploadedFileArtifacts, rpCharacterId: input.rpCharacterId });
+    saveUserMessage();
   }
   const promptHistory = input.silentPrompt ? [...history, { role: "user" as const, content: input.query }] : history;
   if (!input.silentPrompt) setAgentTaskState(userId, conversationId, "running");
@@ -1723,5 +1730,6 @@ export async function generateAIResponse(input: {
   for (const searchId of emittedSearchIds) {
     linkVisionSearchToMessage(userId, conversationId, searchId, assistantMessageId);
   }
+  input.onEvent?.({ type: "message_saved", role: "assistant", dbId: assistantMessageId });
   return finalText;
 }

@@ -212,6 +212,26 @@ export function linkVisionSearchToMessage(userId: number, conversationId: string
     .run(messageId, userId, conversationId, searchId);
 }
 
+/** Gives a branched conversation its own copies of the image searches attached to the copied messages. */
+export function copyVisionSearchesToBranch(userId: number, fromConversationId: string, toConversationId: string, messageIdMap: Record<number, number>) {
+  const sourceIds = Object.keys(messageIdMap).map(Number).filter(Number.isSafeInteger);
+  if (!sourceIds.length) return 0;
+  const database = db();
+  const rows = database.prepare(
+    `SELECT id, message_id FROM vision_search_sessions
+     WHERE user_id = ? AND conversation_id = ? AND message_id IN (${sourceIds.map(() => "?").join(",")})`
+  ).all(userId, fromConversationId, ...sourceIds) as { id: string; message_id: number }[];
+  const copy = database.prepare(
+    `INSERT INTO vision_search_sessions (id, user_id, conversation_id, message_id, query, spec_json, results_json, page, has_more, provider, diagnostics_json, created_at)
+     SELECT ?, user_id, ?, ?, query, spec_json, results_json, page, has_more, provider, diagnostics_json, created_at
+     FROM vision_search_sessions WHERE id = ? AND user_id = ?`
+  );
+  database.transaction(() => {
+    for (const row of rows) copy.run(randomUUID(), toConversationId, messageIdMap[row.message_id], row.id, userId);
+  })();
+  return rows.length;
+}
+
 export function getVisionSearchesForMessage(userId: number, conversationId: string, messageId: number) {
   const rows = db().prepare(
     `SELECT id, user_id, conversation_id, message_id, query, spec_json, results_json, page, has_more, provider, diagnostics_json, created_at

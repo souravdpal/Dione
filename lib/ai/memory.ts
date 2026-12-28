@@ -1,6 +1,6 @@
 import Database from "better-sqlite3";
 import path from "node:path";
-import type { SkillGuiArtifact } from "@/interface/chat";
+import type { ChatMessageMeta, SkillGuiArtifact } from "@/interface/chat";
 
 export interface LongTermMemory {
   id: number;
@@ -309,7 +309,32 @@ function ensureMessageArtifactsColumn(db = getDatabase()) {
   if (!columns.some((column) => column.name === "artifacts_json")) {
     db.exec("ALTER TABLE chat_messages ADD COLUMN artifacts_json TEXT NOT NULL DEFAULT '[]'");
   }
+  if (!columns.some((column) => column.name === "meta_json")) {
+    db.exec("ALTER TABLE chat_messages ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'");
+  }
   return db;
+}
+
+const MAX_META_FEED_ITEMS = 60;
+const MAX_META_WEB_SEARCHES = 6;
+
+function boundedMeta(meta: ChatMessageMeta | undefined): ChatMessageMeta {
+  if (!meta) return {};
+  return {
+    ...(meta.activityFeed?.length ? { activityFeed: meta.activityFeed.slice(-MAX_META_FEED_ITEMS) } : {}),
+    ...(meta.webSearches?.length ? { webSearches: meta.webSearches.slice(-MAX_META_WEB_SEARCHES).map((search) => ({ ...search, results: search.results.slice(0, 10) })) } : {}),
+    ...(meta.interrupted ? { interrupted: true } : {}),
+  };
+}
+
+function parseMeta(raw: string | undefined): ChatMessageMeta | undefined {
+  if (!raw || raw === "{}") return undefined;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as ChatMessageMeta : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function ensureRpCharacterSessionColumn(db = getDatabase()) {
@@ -411,9 +436,11 @@ export function appendConversationMessage(input: {
   mode: string;
   artifacts?: SkillGuiArtifact[];
   rpCharacterId?: string;
+  meta?: ChatMessageMeta;
 }) {
   const db = ensureRpCharacterSessionColumn(ensureMessageArtifactsColumn());
   const artifactsJson = JSON.stringify((input.artifacts ?? []).slice(-40));
+  const metaJson = JSON.stringify(boundedMeta(input.meta));
   const save = db.transaction(() => {
     db.prepare(`INSERT INTO chat_sessions (id, user_id, title, mode, mode_isolated, rp_character_id, updated_at)
       VALUES (?, ?, ?, ?, 1, ?, datetime('now'))
@@ -427,8 +454,8 @@ export function appendConversationMessage(input: {
       throw new Error("This conversation belongs to another mode. Start a new chat in this mode to keep its context separate.");
     }
     if (input.mode === "rp" && session.rp_character_id !== (input.rpCharacterId ?? null)) throw new Error("This RP conversation is already bound to a different character. Start a new RP chat to switch characters.");
-    const info = db.prepare(`INSERT INTO chat_messages (user_id, session_id, role, content, artifacts_json)
-      VALUES (?, ?, ?, ?, ?)`).run(input.userId, input.sessionId, input.role, input.content, artifactsJson);
+    const info = db.prepare(`INSERT INTO chat_messages (user_id, session_id, role, content, artifacts_json, meta_json)
+      VALUES (?, ?, ?, ?, ?, ?)`).run(input.userId, input.sessionId, input.role, input.content, artifactsJson, metaJson);
     return Number(info.lastInsertRowid);
   });
   return save();
@@ -514,8 +541,9 @@ export function setAgentTaskState(userId: number, sessionId: string, status: Age
     VALUES (?, ?, ?, ?, datetime('now'))
     ON CONFLICT(user_id, session_id) DO UPDATE SET status = excluded.status, detail = excluded.detail, updated_at = datetime('now')`)
     .run(userId, sessionId, status, detail.slice(0, 500));
-  } catch (err: any) {
-    if (err?.code !== "SQLITE_CONSTRAINT_FOREIGNKEY") throw err;
+  } catch (error: unknown) {
+    // The session row is created with the first saved message; a status update can arrive before it exists.
+    if (!(error instanceof Error && "code" in error && error.code === "SQLITE_CONSTRAINT_FOREIGNKEY")) throw error;
   }
 }
 
@@ -555,10 +583,12 @@ export function getChessGameState(userId: number, sessionId: string): ChessStore
   return { gameId: row.game_id, fen: row.fen, moves, mood: row.mood, skillLevel: row.skill_level, ...(row.evaluation ? { evaluation: row.evaluation } : {}), active: row.active === 1, status: row.status, ...(row.summary ? { summary: row.summary } : {}) };
 }
 
-export function getConversationMessages(userId: number, sessionId: string) {
-  const rows = ensureMessageArtifactsColumn().prepare(`SELECT id, role, content, artifacts_json, created_at FROM chat_messages
-    WHERE user_id = ? AND session_id = ? ORDER BY id ASC LIMIT 200`)
-    .all(userId, sessionId) as { id: number; role: "user" | "assistant"; content: string; artifacts_json?: string; created_at: string }[];
+export function getConversationMessages(userId: number, sessionId: string, limit = 200) {
+  const rows = ensureMessageArtifactsColumn().prepare(`SELECT id, role, content, artifacts_json, meta_json, created_at FROM (
+      SELECT id, role, content, artifacts_json, meta_json, created_at FROM chat_messages
+      WHERE user_id = ? AND session_id = ? ORDER BY id DESC LIMIT ?
+    ) ORDER BY id ASC`)
+    .all(userId, sessionId, Math.max(1, Math.min(1000, limit))) as { id: number; role: "user" | "assistant"; content: string; artifacts_json?: string; meta_json?: string; created_at: string }[];
   return rows.map((row) => {
     let artifacts: SkillGuiArtifact[] | undefined;
     if (row.artifacts_json && row.artifacts_json !== "[]") {
@@ -569,14 +599,84 @@ export function getConversationMessages(userId: number, sessionId: string) {
         // Ignore malformed artifacts_json while preserving message text
       }
     }
+    const meta = parseMeta(row.meta_json);
     return {
       id: row.id,
       role: row.role,
       content: row.content,
       created_at: row.created_at,
       ...(artifacts ? { artifacts } : {}),
+      ...(meta ? { meta } : {}),
     };
   });
+}
+
+/** Merges tool steps, web searches, or the interrupted flag into one persisted message owned by this user and session. */
+export function updateConversationMessageMeta(userId: number, sessionId: string, messageId: number, patch: ChatMessageMeta) {
+  const db = ensureMessageArtifactsColumn();
+  const row = db.prepare("SELECT meta_json FROM chat_messages WHERE id = ? AND user_id = ? AND session_id = ?")
+    .get(messageId, userId, sessionId) as { meta_json?: string } | undefined;
+  if (!row) return false;
+  const merged = boundedMeta({ ...(parseMeta(row.meta_json) ?? {}), ...patch });
+  db.prepare("UPDATE chat_messages SET meta_json = ? WHERE id = ? AND user_id = ? AND session_id = ?")
+    .run(JSON.stringify(merged), messageId, userId, sessionId);
+  return true;
+}
+
+/**
+ * Deletes `messageId` and every later message in the session. Used by edit and
+ * regenerate so retries never leave duplicate or orphaned replies behind.
+ * Returns -1 when the message does not belong to this user's session.
+ */
+export function truncateSessionFromMessage(userId: number, sessionId: string, messageId: number): number {
+  const db = getDatabase();
+  const owned = db.prepare("SELECT 1 FROM chat_messages WHERE id = ? AND user_id = ? AND session_id = ?").get(messageId, userId, sessionId);
+  if (!owned) return -1;
+  const info = db.prepare("DELETE FROM chat_messages WHERE user_id = ? AND session_id = ? AND id >= ?").run(userId, sessionId, messageId);
+  return Number(info.changes ?? 0);
+}
+
+/**
+ * Copies every message before `beforeMessageId` into a new session in the same
+ * mode (and RP character), leaving the original conversation untouched.
+ */
+export function branchConversation(userId: number, sessionId: string, beforeMessageId: number, newSessionId: string, title: string) {
+  const db = ensureRpCharacterSessionColumn(ensureMessageArtifactsColumn());
+  const branch = db.transaction(() => {
+    const source = db.prepare("SELECT mode, rp_character_id FROM chat_sessions WHERE user_id = ? AND id = ?")
+      .get(userId, sessionId) as { mode: string; rp_character_id: string | null } | undefined;
+    if (!source) return undefined;
+    const boundary = db.prepare("SELECT 1 FROM chat_messages WHERE id = ? AND user_id = ? AND session_id = ?").get(beforeMessageId, userId, sessionId);
+    if (!boundary) return undefined;
+    db.prepare(`INSERT INTO chat_sessions (id, user_id, title, mode, mode_isolated, rp_character_id, updated_at)
+      VALUES (?, ?, ?, ?, 1, ?, datetime('now'))`)
+      .run(newSessionId, userId, title, source.mode, source.rp_character_id);
+    const rows = db.prepare(`SELECT id, role, content, artifacts_json, meta_json, created_at FROM chat_messages
+      WHERE user_id = ? AND session_id = ? AND id < ? ORDER BY id ASC`)
+      .all(userId, sessionId, beforeMessageId) as { id: number; role: string; content: string; artifacts_json: string; meta_json: string; created_at: string }[];
+    const insert = db.prepare(`INSERT INTO chat_messages (user_id, session_id, role, content, artifacts_json, meta_json, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`);
+    const idMap: Record<number, number> = {};
+    for (const row of rows) {
+      const info = insert.run(userId, newSessionId, row.role, row.content, row.artifacts_json, row.meta_json, row.created_at);
+      idMap[row.id] = Number(info.lastInsertRowid);
+    }
+    return { sessionId: newSessionId, mode: source.mode, rpCharacterId: source.rp_character_id ?? undefined, idMap };
+  });
+  return branch();
+}
+
+const MEMORY_NOISE_RE = /(?:https?:\/\/|www\.|data:[a-z]+\/|<\/?(?:hina|dione|vina)-gallery|\bskill_[a-z0-9_]+\b|HINA_GUI_EVENT|```|\btool[_ ](?:call|result)\b|"(?:results|imageUrl|thumbnailUrl|searchId)"\s*:)/i;
+
+/**
+ * Long-term memory holds durable facts only. Raw links, search output, tool traces,
+ * and gallery markup belong to the chat transcript, never to memories.
+ */
+export function memoryContentProblem(input: { entity: string; attribute: string; value: string; content: string }): string | undefined {
+  const combined = `${input.entity}\n${input.attribute}\n${input.value}\n${input.content}`;
+  if (MEMORY_NOISE_RE.test(combined)) return "Memories must be durable facts in plain words; do not save links, search results, tool output, or gallery markup.";
+  if (/[A-Za-z0-9+/]{120,}={0,2}/.test(combined)) return "Memories cannot contain encoded data.";
+  return undefined;
 }
 
 export function removeRepliesAfterLatestUser(userId: number, sessionId: string) {
@@ -598,6 +698,8 @@ function toMemory(row: Record<string, unknown>): LongTermMemory {
 }
 
 export function saveLongTermMemory(userId: number, mode: MemoryMode, input: Omit<LongTermMemory, "id">, rpCharacterId = "") {
+  const problem = memoryContentProblem(input);
+  if (problem) throw new Error(problem);
   const scopedCharId = mode === "rp" ? rpCharacterId.trim() : "";
   const db = getDatabase();
   const save = db.transaction(() => {
