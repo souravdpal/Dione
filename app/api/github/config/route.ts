@@ -1,26 +1,22 @@
 import { NextResponse } from "next/server";
 import fs from "node:fs";
 import { getSessionUser } from "@/lib/auth/session";
-import { isHostPcOwner } from "@/lib/pc-bridge";
-import { GITHUB_IDENTITY_PATH as CFG_PATH, readGithubIdentity as readCfg, type GithubIdentity as GithubCfg } from "@/lib/github-identity";
-
-/** The bot identity file is machine-wide, so only the configured host owner may change it when one is set. */
-function canWriteHostConfig(userId: number) {
-  return !process.env.HINA_PC_OWNER_USER_ID?.trim() || isHostPcOwner(userId);
-}
+import { canManageHostGithub as canWriteHostConfig, GITHUB_IDENTITY_PATH as CFG_PATH, readGithubIdentity as readCfg, type GithubIdentity as GithubCfg } from "@/lib/github-identity";
 
 export async function GET() {
   const user = await getSessionUser();
   if (!user) return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   const c = readCfg();
+  const canEdit = canWriteHostConfig(user.id);
+  // Other accounts on a shared instance never see the host owner's personal identity.
   return NextResponse.json({
     ok: true,
-    botName: c.botName || "Dione",
-    username: c.username || "",
-    email: c.email || "",
-    coAuthor: c.coAuthor || "",
+    botName: canEdit ? c.botName || "Dione" : "Dione",
+    username: canEdit ? c.username || "" : "",
+    email: canEdit ? c.email || "" : "",
+    coAuthor: canEdit ? c.coAuthor || "" : "",
     hasToken: Boolean(c.token && c.token.trim().length > 8),
-    canEdit: canWriteHostConfig(user.id),
+    canEdit,
   }, { headers: { "Cache-Control": "no-store" } });
 }
 
@@ -28,7 +24,7 @@ export async function POST(req: Request) {
   const user = await getSessionUser();
   if (!user) return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   if (!canWriteHostConfig(user.id)) {
-    return NextResponse.json({ ok: false, error: "Only the host owner can change the GitHub bot identity." }, { status: 403 });
+    return NextResponse.json({ ok: false, error: "Only the host owner can change the GitHub identity." }, { status: 403 });
   }
   const body = (await req.json().catch(() => ({}))) as Partial<GithubCfg>;
   const prev = readCfg();

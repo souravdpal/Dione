@@ -7,6 +7,7 @@ import { getSessionUser } from "@/lib/auth/session";
 import { skillOutputDirectory } from "@/lib/files/user-output";
 import { unifiedDiff } from "@/lib/diff";
 import { runSkillFunction } from "@/lib/ai/skills";
+import { canManageHostGithub } from "@/lib/github-identity";
 
 const safeSession = (value: string) => /^[\w-]{1,100}$/.test(value);
 const safeRelative = (value: string) => {
@@ -328,7 +329,7 @@ async function commitToGithub(userId: number, sessionId: string, root: string, i
     files.push({ path: relative, content: buffer.toString("utf8") });
   }
 
-  const coAuthor = input.includeCoAuthor === true;
+  const coAuthor = input.includeCoAuthor === true && canManageHostGithub(userId);
   const commits: Array<{ path: string; commitSha?: string; url?: string }> = [];
   for (const file of files) {
     const repoFilePath = prefix ? `${prefix}/${file.path}` : file.path;

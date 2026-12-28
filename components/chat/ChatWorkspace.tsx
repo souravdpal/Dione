@@ -202,9 +202,7 @@ function subscribeTheme(callback: () => void) {
 }
 
 function getThemeSnapshot(): boolean {
-  const saved = localStorage.getItem("hina-theme");
-  if (saved) return saved === "dark";
-  return window.matchMedia("(prefers-color-scheme: dark)").matches;
+  return localStorage.getItem("hina-theme") !== "light";
 }
 
 export function ChatWorkspace() {
@@ -234,7 +232,7 @@ export function ChatWorkspace() {
   const [isUploadingFiles, setIsUploadingFiles] = useState(false);
   const [fileError, setFileError] = useState("");
   const [allowCrossModeContext, setAllowCrossModeContext] = useState(true);
-  const isDark = useSyncExternalStore(subscribeTheme, getThemeSnapshot, () => false);
+  const isDark = useSyncExternalStore(subscribeTheme, getThemeSnapshot, () => true);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [settings, setSettings] = useState<ChatSettings>(DEFAULT_CHAT_SETTINGS);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
@@ -1307,7 +1305,7 @@ export function ChatWorkspace() {
   /></>;
 
   return (
-    <div className="flex h-dvh min-h-0 w-full overflow-hidden bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
+    <div className="flex h-dvh min-h-0 w-full overflow-hidden bg-zinc-50 text-zinc-900 dark:bg-[#07070c] dark:text-zinc-100">
       <ChatSidebar
         sessions={sessions}
         activeSessionId={activeSession.id}

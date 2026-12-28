@@ -34,7 +34,7 @@ import type { VisionSearchSession } from "./vision/types";
 import type { ChatGitWriteDetails, ChatSearchResults, ChatStreamEvent, SkillGuiArtifact } from "@/interface/chat";
 import { protectedPushViolation } from "@/lib/git-guard";
 import { unifiedDiff } from "@/lib/diff";
-import { readGithubIdentity } from "@/lib/github-identity";
+import { canManageHostGithub, readGithubIdentity } from "@/lib/github-identity";
 import { inputDirectory, isUploadedFileId, type UploadedInputFile } from "@/lib/files/user-input";
 import { fetchProviderWithRetry } from "./provider-retry";
 import { DELEGATE_SUBAGENTS_TOOL, parseDelegation, runSubagents, type AgentToolSchema, type SubagentRole } from "./agents/orchestrator";
@@ -650,7 +650,9 @@ async function guardSkillCall(ctx: SkillGuardContext, skillId: string, functionN
 
   const repo = typeof args.repo === "string" ? args.repo.trim() : "";
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return JSON.stringify({ ok: false, error: "repo must be in owner/name format." });
-  const coAuthor = readGithubIdentity().coAuthor;
+  const ownsIdentity = canManageHostGithub(ctx.userId);
+  if (!ownsIdentity) args.co_author = false;
+  const coAuthor = ownsIdentity ? readGithubIdentity().coAuthor : "";
   let details: ChatGitWriteDetails;
   if (functionName === "github_commit_file") {
     const filePath = typeof args.path === "string" ? args.path.trim().replace(/^\/+/, "") : "";

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { isHostPcOwner } from "@/lib/pc-bridge";
 
 export const GITHUB_IDENTITY_PATH = path.join(os.homedir(), ".hina_github.json");
 
@@ -10,6 +11,14 @@ export interface GithubIdentity {
   email: string;
   coAuthor: string;
   token?: string;
+}
+
+/**
+ * The identity file is machine-wide, so its personal fields (git name, email, co-author)
+ * belong to the host owner. When no owner is configured the instance is single-user.
+ */
+export function canManageHostGithub(userId: number): boolean {
+  return !process.env.HINA_PC_OWNER_USER_ID?.trim() || isHostPcOwner(userId);
 }
 
 /** Machine-wide bot identity (also read by skills/github). The token never leaves the server. */

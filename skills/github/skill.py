@@ -123,7 +123,7 @@ def _gh(url: str, token: str, method: str = "GET", body=None):
 def _split_repo(repo: str):
     r = (repo or "").strip()
     if "/" not in r:
-        raise ValueError("repo must be in owner/name format, e.g. souravdpal/Hina_AI")
+        raise ValueError("repo must be in owner/name format, e.g. owner/repo")
     return r.split("/", 1)
 
 

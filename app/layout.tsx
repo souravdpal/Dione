@@ -35,9 +35,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html
       lang="en"
       suppressHydrationWarning
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      className={`${geistSans.variable} ${geistMono.variable} dark h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col bg-white text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100 transition-colors duration-200">
+      <body className="min-h-full flex flex-col bg-white text-zinc-900 dark:bg-[#07070c] dark:text-zinc-100 transition-colors duration-200">
         {children}
       </body>
     </html>

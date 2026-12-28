@@ -27,14 +27,12 @@ function subscribeTheme(callback: () => void) {
 }
 
 function getThemeSnapshot(): boolean {
-  const saved = localStorage.getItem("hina-theme");
-  if (saved) return saved === "dark";
-  return window.matchMedia("(prefers-color-scheme: dark)").matches;
+  return localStorage.getItem("hina-theme") !== "light";
 }
 
 export function LoginForm() {
   const router = useRouter();
-  const isDark = useSyncExternalStore(subscribeTheme, getThemeSnapshot, () => false);
+  const isDark = useSyncExternalStore(subscribeTheme, getThemeSnapshot, () => true);
 
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [name, setName] = useState("");
@@ -206,7 +204,7 @@ export function LoginForm() {
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@gmail.com"
+                placeholder="you@example.com"
                 autoComplete="email"
                 className="w-full rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 py-2.5 pl-9 pr-3.5 text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/15"
               />

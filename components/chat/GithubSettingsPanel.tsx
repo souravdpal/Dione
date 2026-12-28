@@ -67,7 +67,7 @@ export function GithubSettingsPanel() {
         <div className="flex items-center gap-2.5">
           <HinaLogo size={30} />
           <div>
-            <h2 className="text-sm font-semibold text-white">GitHub Bot Identity</h2>
+            <h2 className="text-sm font-semibold text-white">GitHub Identity</h2>
             <p className="text-[11px] text-zinc-400">Name and trailer Dione uses for branches, commits, and pull requests.</p>
           </div>
         </div>
@@ -103,11 +103,11 @@ export function GithubSettingsPanel() {
           </div>
           <div>
             <label className={labelCls} htmlFor="gh-username">Git username</label>
-            <input id="gh-username" className={cls} disabled={!canEdit} value={identity.username} onChange={(e) => update("username", e.target.value)} placeholder="dione-bot" autoComplete="off" />
+            <input id="gh-username" className={cls} disabled={!canEdit} value={identity.username} onChange={(e) => update("username", e.target.value)} placeholder="username" autoComplete="off" />
           </div>
           <div>
             <label className={labelCls} htmlFor="gh-email">Git email</label>
-            <input id="gh-email" className={cls} disabled={!canEdit} value={identity.email} onChange={(e) => update("email", e.target.value)} placeholder="bot@users.noreply.github.com" autoComplete="off" />
+            <input id="gh-email" className={cls} disabled={!canEdit} value={identity.email} onChange={(e) => update("email", e.target.value)} placeholder="you@example.com" autoComplete="off" />
           </div>
         </div>
         <div>
@@ -118,7 +118,7 @@ export function GithubSettingsPanel() {
             disabled={!canEdit}
             value={identity.coAuthor}
             onChange={(e) => update("coAuthor", e.target.value)}
-            placeholder="Your Name <12345678+username@users.noreply.github.com>"
+            placeholder="Your Name <you@example.com>"
           />
           <p className="mt-1.5 text-[10px] text-zinc-500">
             Credits you on every commit Dione makes. Use your noreply address from GitHub → Settings → Emails.
