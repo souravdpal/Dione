@@ -98,7 +98,7 @@ Useful file groups:
 | Vision pipeline | `lib/ai/vision/` |
 | Authentication and persistence | `lib/auth/`, `lib/db.ts`, `lib/setting/settings.ts`, `lib/ai/memory.ts` |
 | Skills and bridge protocol | `skills/`, `lib/ai/skills/index.ts` |
-| Runtime and container | `Dione.sh`, `Dockerfile`, `docker-entrypoint.sh`, `.dockerignore` |
+| Runtime and container | `Dione.sh`, `.env.example`, `Dockerfile`, `docker-entrypoint.sh`, `.dockerignore` |
 
 ## 5. HTTP API map
 
@@ -164,11 +164,15 @@ Update `interface/chat.ts`, server event producer, `components/chat/ai.ts` parse
 
 The package scripts are `npm run dev`, `npm run build`, `npm run start`, and `npm run lint`. Use these directly when you only need the local app. `npm run start` expects an existing production build.
 
-`Dione.sh` provides `dev`, `build`, `prod`, `status`, `logs`, and systemd service commands. The app runs locally without `cloudflared`; add `--tunnel` to `dev`, `prod`, or a service installation to enable the optional public Quick Tunnel. Both development and production choose a free port beginning with `HINA_PORT`, then `PORT`, then `3000`, unless `--port` is supplied. The launcher creates a strong `AUTH_SECRET` in `.env` if neither a valid `AUTH_SECRET` nor `JWT_SECRET` is present. `prod` builds automatically when `.next/BUILD_ID` is missing. Runtime logs and optional tunnel state are written to `.dione-run/`.
+`Dione.sh` provides `dev` (the default), `prod`, `build`, `setup`, `status`, `logs`, and systemd service commands. Before `dev`, `prod`, `build`, and the service's `serve`, it runs an idempotent setup: it checks Node.js 22+, npm 10+ and Python 3.8+; creates `data/` and `.env` from `.env.example`, filling `DATABASE_URL` and `AUTH_SECRET` only when missing or empty (it warns about a weak `JWT_SECRET`/`AUTH_SECRET`, following `lib/auth/jwt.ts` precedence, without changing it); runs `npm ci` when a fingerprint of `package.json`, `package-lock.json` and the Node ABI changes; creates `.venv` and installs `requirements.txt` (non-fatal); runs `prisma generate` when the schema or client version changes; and runs `prisma migrate deploy`, seeding a new database if `package.json` configures `prisma.seed`. Fingerprints live in `node_modules/.dione-*.sha` and `.venv/.dione-requirements.sha`. `DIONE_SKIP_SETUP=1` and `DIONE_SKIP_PYTHON=1` skip parts of the setup.
 
-Install a user service with `./Dione.sh service install` or a system service with `sudo ./Dione.sh service install --scope system --user <account>`. The production build must exist before service installation; run `./Dione.sh build` as the account that will run Dione. Service actions accept `--scope user|system`: `start`, `stop`, `restart`, `status`, `logs`, and `uninstall`. User services run under the current login manager; enable systemd lingering if they need to run without a login session. System services bind to localhost and run under the selected account.
+Never run `prisma db push` against `data/app.db`: the file also holds runtime-created tables (`lib/ai/memory.ts`, `lib/ai/vision/store.ts`, raw-SQL `VoiceSettings`), and `db push` would drop them. When `data/app.db` has no `_prisma_migrations` table, `Dione.sh` compares it with `prisma/schema.prisma`; if Prisma would only drop non-Prisma tables, it backs the file up to `data/app.db.pre-baseline-*.bak` and marks the existing migrations as applied, otherwise it stops and prints the differences. `DATABASE_URL` in `.env` is informational: the schema and the runtime stores use `data/app.db` directly.
 
-For direct local development:
+The app runs locally without `cloudflared`; add `--tunnel` to `dev`, `prod`, or a service installation to enable the optional public Quick Tunnel. Both development and production choose a free port beginning with `HINA_PORT`, then `PORT`, then `3000`, unless `--port` is supplied. `prod` builds automatically when `.next/BUILD_ID` is missing. Runtime logs, setup logs (`setup.log`, `pip-install.log`) and optional tunnel state are written to `.dione-run/`.
+
+Install a user service with `./Dione.sh service install` or a system service with `sudo ./Dione.sh service install --scope system --user <account>`. A user-service install sets up and builds Dione first when no production build exists. For a system service, run `./Dione.sh build` as the account that will run Dione before installing. Service actions accept `--scope user|system`: `start`, `stop`, `restart`, `status`, `logs`, and `uninstall`. User services run under the current login manager; enable systemd lingering if they need to run without a login session. System services bind to localhost and run under the selected account.
+
+For direct local development without the launcher (`./Dione.sh setup` performs the equivalent steps):
 
 ```bash
 npm ci
@@ -193,6 +197,9 @@ Useful environment values:
 | `STOCKFISH_PATH` | Optional Stockfish executable path |
 | `PYTHON_EXECUTABLE` | Optional Python executable override for skill bridge |
 | `HINA_VISION_DB_PATH` | Optional separate path for the vision SQLite store |
+| `DIONE_SKIP_SETUP`, `DIONE_SKIP_PYTHON` | Set to `1` to make `Dione.sh` skip package/database setup or only the `.venv` step |
+
+`.env.example` is the sanitized template `Dione.sh` copies to `.env`; keep it in sync when adding environment values. ESLint stays on the version line `eslint-config-next` supports; `package.json` `overrides` align the ESLint peer of `eslint-plugin-import`, `eslint-plugin-jsx-a11y` and `eslint-plugin-react`, whose published ranges stop at ESLint 9. Remove an override once that plugin declares ESLint 10 support.
 
 Provider API keys are normally configured per account in Settings, not as shared environment values. `.env`, `data/`, `.dione-run/`, `node_modules/`, `.next/`, `.venv/`, and logs are local/runtime state and must stay out of commits.
 

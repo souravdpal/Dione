@@ -5,8 +5,22 @@ ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT="$ROOT_DIR/Dione.sh"
 RUN_DIR="$ROOT_DIR/.dione-run"
 SERVICE_NAME="Dione.service"
-MODE="${1:-help}"
-shift || true
+SCHEMA="$ROOT_DIR/prisma/schema.prisma"
+DB_FILE="$ROOT_DIR/data/app.db"
+DEFAULT_DATABASE_URL="file:../data/app.db"
+PRISMA="$ROOT_DIR/node_modules/.bin/prisma"
+MIN_NODE_MAJOR=22
+MIN_NPM_MAJOR=10
+MIN_PYTHON="3.8"
+SETUP_LOG="$RUN_DIR/setup.log"
+export PRISMA_HIDE_UPDATE_MESSAGE=1
+cd "$ROOT_DIR"
+
+if (($# == 0)) || [[ "$1" == --* && "$1" != --help ]]; then
+  MODE="dev"
+else
+  MODE="$1"; shift
+fi
 
 if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
   C_RESET=$'\033[0m'; C_BOLD=$'\033[1m'; C_CYAN=$'\033[36m'
@@ -19,21 +33,35 @@ ok()   { printf '%s✓%s %s\n' "$C_GREEN" "$C_RESET" "$*"; }
 info() { printf '· %s\n' "$*"; }
 warn() { printf '%s!%s %s\n' "$C_YELLOW" "$C_RESET" "$*" >&2; }
 die()  { printf '%s✗ ERROR:%s %s\n' "$C_RED$C_BOLD" "$C_RESET" "$*" >&2; exit 1; }
+step() { printf '\n%s==>%s %s%s%s\n' "$C_CYAN$C_BOLD" "$C_RESET" "$C_BOLD" "$*" "$C_RESET"; }
 
 usage() {
   cat <<'USAGE'
-Dione.sh — run and manage Dione
+Dione.sh — set up, run and manage Dione
 
 Usage:
-  ./Dione.sh <command> [options]
+  ./Dione.sh [command] [options]
+
+With no command, Dione.sh runs `dev`. Before dev, prod, serve and build it
+prepares everything automatically and skips steps that are already done:
+  1. checks Node.js (22+), npm (10+) and Python 3
+  2. creates data/ and .env (from .env.example), filling in DATABASE_URL and a
+     random AUTH_SECRET only when they are missing or empty
+  3. installs npm packages when node_modules is missing or package.json,
+     package-lock.json or the Node.js version changed
+  4. creates .venv and installs requirements.txt for Python skills
+  5. generates the Prisma client and applies prisma/migrations to data/app.db
+     (seeding a brand-new database if a Prisma seed script is configured)
 
 App commands:
   dev [--host HOST] [--port PORT] [--tunnel]
-      Run the development server. Defaults to http://127.0.0.1:3000.
+      Set up, then run the development server. Defaults to http://127.0.0.1:3000.
   prod [--host HOST] [--port PORT] [--tunnel] [--no-build]
-      Run the production server; builds first when no build exists.
+      Set up, then run the production server; builds first when no build exists.
   build
-      Create a production build.
+      Set up, then create a production build.
+  setup
+      Only run the setup steps above.
   status
       Show local service status and the last managed tunnel URL, if any.
   logs [--follow]
@@ -54,12 +82,18 @@ Options:
   --no-build       For prod, fail if a production build does not already exist.
   -h, --help       Show this help.
 
+Environment:
+  DIONE_SKIP_SETUP=1    Skip installing packages and preparing the database.
+  DIONE_SKIP_PYTHON=1   Skip the .venv / requirements.txt step.
+  NO_COLOR=1            Disable colored output.
+
 Examples:
-  ./Dione.sh dev
+  ./Dione.sh
   ./Dione.sh dev --port 3010
   ./Dione.sh prod
   ./Dione.sh prod --tunnel
   ./Dione.sh build
+  ./Dione.sh setup
   ./Dione.sh service install
   ./Dione.sh service install --scope system --user dione
   ./Dione.sh service status
@@ -73,29 +107,287 @@ require_systemd() {
   command -v systemctl >/dev/null 2>&1 || die "systemctl is required for service commands."
 }
 
-ensure_auth_secret() {
-  command -v python3 >/dev/null 2>&1 || die "Python 3 is required to create a local auth secret."
-  python3 - "$ROOT_DIR/.env" <<'PY'
+# Prints a sha256 over each argument and, when the argument is a file, its contents.
+fingerprint() {
+  node -e '
+    const fs = require("fs"), hash = require("crypto").createHash("sha256");
+    for (const arg of process.argv.slice(1)) {
+      hash.update(arg + "\0");
+      if (fs.existsSync(arg) && fs.statSync(arg).isFile()) hash.update(fs.readFileSync(arg));
+      hash.update("\0");
+    }
+    console.log(hash.digest("hex"));
+  ' -- "$@"
+}
+
+stamp_matches() { [[ -f "$1" && "$(<"$1")" == "$2" ]]; }
+
+# Runs a command with its output appended to .dione-run/setup.log and kept in
+# QUIET_OUTPUT; prints the tail of the output only when the command fails.
+quietly() {
+  local status=0
+  QUIET_OUTPUT="$("$@" 2>&1)" || status=$?
+  printf '\n$ %s\n%s\n' "$*" "$QUIET_OUTPUT" >> "$SETUP_LOG"
+  if ((status)); then tail -n 30 <<<"$QUIET_OUTPUT" >&2; fi
+  return "$status"
+}
+
+check_prerequisites() {
+  step "Checking prerequisites"
+  local node_version npm_version python_version
+  command -v node >/dev/null 2>&1 \
+    || die "Node.js $MIN_NODE_MAJOR or newer is required but 'node' was not found. Install it from https://nodejs.org or your package manager (Arch Linux: sudo pacman -S nodejs npm)."
+  node_version="$(node -p 'process.versions.node')" || die "'node' is installed but could not run."
+  ((${node_version%%.*} >= MIN_NODE_MAJOR)) \
+    || die "Node.js $MIN_NODE_MAJOR or newer is required (found $node_version); better-sqlite3 and Next.js need it. Upgrade Node.js and rerun ./Dione.sh."
+  command -v npm >/dev/null 2>&1 \
+    || die "npm $MIN_NPM_MAJOR or newer is required but 'npm' was not found. It ships with Node.js; on Arch Linux install it with: sudo pacman -S npm."
+  npm_version="$(npm --version 2>/dev/null)" || die "'npm' is installed but could not run."
+  ((${npm_version%%.*} >= MIN_NPM_MAJOR)) \
+    || die "npm $MIN_NPM_MAJOR or newer is required (found $npm_version). Upgrade with: npm install -g npm@latest"
+  command -v python3 >/dev/null 2>&1 \
+    || die "Python $MIN_PYTHON or newer is required for Dione's launcher and Python skills but 'python3' was not found (Arch Linux: sudo pacman -S python)."
+  python3 -c "import sys; sys.exit(sys.version_info < tuple(map(int, '$MIN_PYTHON'.split('.'))))" \
+    || die "Python $MIN_PYTHON or newer is required (found $(python3 --version 2>&1))."
+  python_version="$(python3 -c 'import platform; print(platform.python_version())')"
+  [[ -f "$ROOT_DIR/package.json" ]] || die "Dione.sh must be in the Dione project root (package.json not found)."
+  ok "Node.js $node_version, npm $npm_version, Python $python_version"
+}
+
+prepare_project_files() {
+  step "Preparing data/ and .env"
+  [[ -f "$SCHEMA" ]] || die "prisma/schema.prisma is missing. Is this a complete Dione checkout?"
+  mkdir -p "$ROOT_DIR/data" "$RUN_DIR"
+  local env_file="$ROOT_DIR/.env" changes line
+  if [[ ! -f "$env_file" ]]; then
+    if [[ -f "$ROOT_DIR/.env.example" ]]; then
+      cp "$ROOT_DIR/.env.example" "$env_file"
+      info "Created .env from .env.example."
+    else
+      printf '# Local Dione settings. Never commit this file.\n' > "$env_file"
+      info "Created .env."
+    fi
+    chmod 600 "$env_file"
+  fi
+  changes="$(python3 - "$env_file" "$DEFAULT_DATABASE_URL" <<'PY'
 import pathlib, re, secrets, sys
 
 path = pathlib.Path(sys.argv[1])
-text = path.read_text(encoding="utf-8") if path.exists() else ""
+default_db = sys.argv[2]
+text = path.read_text(encoding="utf-8")
+
+def line(name):
+    return re.compile(rf'^(?:export\s+)?{name}=([^\r\n]*)$', re.M)
+
 def value(name):
-    match = re.search(rf'^(?:export\s+)?{name}=([^\r\n]*)$', text, re.M)
+    match = line(name).search(text)
     return match.group(1).strip().strip('"').strip("'") if match else ""
 
-placeholder = "hina-local-dev-jwt-secret-change-in-env"
-if any(len(value(key)) >= 32 and value(key) != placeholder for key in ("AUTH_SECRET", "JWT_SECRET")):
-    raise SystemExit(0)
+def put(name, val):
+    global text
+    if line(name).search(text):
+        text = line(name).sub(lambda _: f"{name}={val}", text)
+    else:
+        text = text.rstrip() + ("\n" if text.strip() else "") + f"{name}={val}\n"
+    print(f"set:{name}")
 
-secret = secrets.token_hex(32)
-if re.search(r'^(?:export\s+)?AUTH_SECRET=.*$', text, re.M):
-    text = re.sub(r'^(?:export\s+)?AUTH_SECRET=.*$', f'AUTH_SECRET={secret}', text, flags=re.M)
+if not value("DATABASE_URL"):
+    put("DATABASE_URL", f'"{default_db}"')
+elif value("DATABASE_URL") != default_db:
+    print(f"custom-db:{value('DATABASE_URL')}")
+
+# lib/auth/jwt.ts signs with JWT_SECRET when set, otherwise AUTH_SECRET.
+placeholder = "hina-local-dev-jwt-secret-change-in-env"
+def weak(secret):
+    return len(secret) < 32 or secret == placeholder
+
+jwt_secret, auth_secret = value("JWT_SECRET"), value("AUTH_SECRET")
+if jwt_secret:
+    if weak(jwt_secret):
+        print("weak-secret:JWT_SECRET")
+elif auth_secret and auth_secret != placeholder:
+    if weak(auth_secret):
+        print("weak-secret:AUTH_SECRET")
 else:
-    text = text.rstrip() + ("\n" if text.strip() else "") + f"AUTH_SECRET={secret}\n"
+    put("AUTH_SECRET", secrets.token_hex(32))
+
 path.write_text(text, encoding="utf-8")
-print("generated")
 PY
+)" || die "Could not update .env."
+  while IFS= read -r line; do
+    case "$line" in
+      set:DATABASE_URL) info "Added DATABASE_URL=\"$DEFAULT_DATABASE_URL\" to .env." ;;
+      set:AUTH_SECRET) info "Created a local AUTH_SECRET in .env." ;;
+      weak-secret:*) warn "${line#weak-secret:} in .env signs sign-ins but is shorter than 32 characters or the built-in placeholder. Dione.sh leaves it unchanged; replace it with a long random value (for example: openssl rand -hex 32)." ;;
+      custom-db:*) warn "DATABASE_URL in .env is '${line#custom-db:}', but prisma/schema.prisma and Dione's chat and vision stores always use data/app.db." ;;
+    esac
+  done <<<"$changes"
+  ok ".env and data/ are ready."
+}
+
+deps_fingerprint() {
+  fingerprint "$ROOT_DIR/package.json" "$ROOT_DIR/package-lock.json" "node-abi=$(node -p 'process.versions.modules')"
+}
+
+install_node_dependencies() {
+  step "Installing npm packages"
+  local stamp="$ROOT_DIR/node_modules/.dione-deps.sha"
+  if [[ -d "$ROOT_DIR/node_modules" ]] && stamp_matches "$stamp" "$(deps_fingerprint)"; then
+    ok "npm packages are up to date."
+    return
+  fi
+  if [[ ! -d "$ROOT_DIR/node_modules" ]]; then
+    info "node_modules is missing; installing packages."
+  else
+    info "package.json, package-lock.json or the Node.js version changed; reinstalling packages."
+  fi
+  if [[ -f "$ROOT_DIR/package-lock.json" ]]; then
+    if ! npm ci --no-audit --no-fund; then
+      warn "npm ci failed (package-lock.json may be out of sync with package.json); retrying with npm install."
+      npm install --no-audit --no-fund || die "npm install failed. Fix the error above, then rerun ./Dione.sh."
+    fi
+  else
+    npm install --no-audit --no-fund || die "npm install failed. Fix the error above, then rerun ./Dione.sh."
+  fi
+  [[ -x "$PRISMA" ]] || die "Packages installed, but node_modules/.bin/prisma is missing. Delete node_modules and rerun ./Dione.sh."
+  deps_fingerprint > "$stamp"
+  ok "npm packages installed."
+}
+
+setup_python_env() {
+  step "Preparing Python packages for skills (.venv)"
+  if [[ "${DIONE_SKIP_PYTHON:-}" == 1 ]]; then info "Skipped because DIONE_SKIP_PYTHON=1."; return; fi
+  if [[ -n "${PYTHON_EXECUTABLE:-}" ]]; then info "Skipped because PYTHON_EXECUTABLE is set to $PYTHON_EXECUTABLE."; return; fi
+  if [[ ! -f "$ROOT_DIR/requirements.txt" ]]; then info "No requirements.txt; nothing to install."; return; fi
+  local venv="$ROOT_DIR/.venv" log="$RUN_DIR/pip-install.log" stamp want
+  stamp="$venv/.dione-requirements.sha"
+  if [[ ! -x "$venv/bin/python" ]]; then
+    info "Creating .venv."
+    if ! python3 -m venv "$venv"; then
+      warn "Could not create .venv (on Debian/Ubuntu install python3-venv). Python skills will use the system python3."
+      return
+    fi
+  fi
+  want="$(fingerprint "$ROOT_DIR/requirements.txt" "python=$("$venv/bin/python" -c 'import sys; print(sys.version)')")"
+  if stamp_matches "$stamp" "$want"; then ok "Python packages are up to date."; return; fi
+  info "Installing requirements.txt into .venv; the first run can take a few minutes (log: .dione-run/pip-install.log)."
+  if "$venv/bin/python" -m pip install --disable-pip-version-check --progress-bar off -r "$ROOT_DIR/requirements.txt" >"$log" 2>&1; then
+    printf '%s\n' "$want" > "$stamp"
+    ok "Python packages installed."
+  else
+    tail -n 15 "$log" >&2 || true
+    warn "Installing requirements.txt failed, so Python skills that need these packages will not work. Dione will still start; see $log and rerun ./Dione.sh to retry."
+  fi
+}
+
+generate_prisma_client() {
+  step "Generating the Prisma client"
+  local stamp="$ROOT_DIR/node_modules/.dione-prisma.sha" want
+  want="$(fingerprint "$SCHEMA" "$ROOT_DIR/node_modules/@prisma/client/package.json")"
+  if [[ -d "$ROOT_DIR/node_modules/.prisma/client" ]] && stamp_matches "$stamp" "$want"; then
+    ok "Prisma client is up to date."
+    return
+  fi
+  quietly "$PRISMA" generate --schema "$SCHEMA" || die "prisma generate failed. Check prisma/schema.prisma and the output above."
+  printf '%s\n' "$want" > "$stamp"
+  ok "Prisma client generated."
+}
+
+# Prints missing, empty, managed (has Prisma migration history) or unmanaged.
+database_state() {
+  python3 - "$DB_FILE" <<'PY'
+import os, pathlib, sqlite3, sys
+
+path = pathlib.Path(sys.argv[1])
+if not path.exists() or path.stat().st_size == 0:
+    print("missing")
+    raise SystemExit
+con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+tables.discard("sqlite_sequence")
+print("managed" if "_prisma_migrations" in tables else "unmanaged" if tables else "empty")
+PY
+}
+
+# Adopts a database created by `prisma db push` into migration history. The same
+# file holds tables the app creates at runtime (chats, memories, vision, VoiceSettings),
+# so only tables Prisma would drop may differ; `db push` itself would delete them.
+baseline_database() {
+  warn "data/app.db has no Prisma migration history (it was probably created with 'prisma db push')."
+  local diff unexpected backup dir
+  diff="$("$PRISMA" migrate diff --from-url "file:$DB_FILE" --to-schema-datamodel "$SCHEMA" --script)" \
+    || die "Could not compare data/app.db with prisma/schema.prisma."
+  unexpected="$(grep -Ev '^[[:space:]]*($|--|PRAGMA |DROP TABLE |DROP INDEX )' <<<"$diff" || true)"
+  [[ -z "$unexpected" ]] || die "data/app.db does not match prisma/schema.prisma, so Dione.sh will not adopt it automatically. Back it up, then move it aside to start fresh (a new database is created on the next run) or update it by hand. Differences:
+$unexpected"
+  backup="$DB_FILE.pre-baseline-$(date +%Y%m%d-%H%M%S).bak"
+  python3 - "$DB_FILE" "$backup" <<'PY' || die "Could not back up data/app.db."
+import sqlite3, sys
+src, dst = sqlite3.connect(sys.argv[1]), sqlite3.connect(sys.argv[2])
+src.backup(dst)
+dst.close(); src.close()
+PY
+  info "Backed up the database to ${backup#"$ROOT_DIR"/}."
+  for dir in "$ROOT_DIR"/prisma/migrations/*/; do
+    [[ -f "$dir/migration.sql" ]] || continue
+    quietly "$PRISMA" migrate resolve --schema "$SCHEMA" --applied "$(basename "$dir")" \
+      || die "Could not record migration $(basename "$dir") as applied."
+  done
+  ok "Recorded the existing migrations as applied."
+}
+
+seed_database() {
+  local seed
+  seed="$(node -p 'require("./package.json").prisma?.seed ?? ""')"
+  if [[ -z "$seed" ]]; then
+    info "No Prisma seed script is configured; nothing to seed."
+    return
+  fi
+  info "Seeding the new database ($seed)."
+  "$PRISMA" db seed || die "Seeding the database failed. Fix the seed script, then delete data/app.db and rerun ./Dione.sh."
+}
+
+setup_database() {
+  step "Preparing the database (data/app.db)"
+  local state created=no
+  state="$(database_state)" || die "Could not read data/app.db. Is it a valid SQLite database?"
+  case "$state" in
+    missing|empty) created=yes; info "Creating a new database from prisma/migrations." ;;
+    unmanaged) baseline_database ;;
+  esac
+  quietly "$PRISMA" migrate deploy --schema "$SCHEMA" \
+    || die "Applying Prisma migrations failed. If a migration is marked as failed, see https://pris.ly/d/migrate-resolve and rerun ./Dione.sh."
+  local applied
+  applied="$(sed -n 's/^Applying migration `\(.*\)`$/\1/p' <<<"$QUIET_OUTPUT")"
+  if [[ -n "$applied" ]]; then
+    while IFS= read -r name; do info "Applied migration $name."; done <<<"$applied"
+  else
+    info "No pending migrations."
+  fi
+  [[ "$created" == no ]] || seed_database
+  ok "Database is up to date."
+}
+
+run_setup() {
+  check_prerequisites
+  prepare_project_files
+  if [[ "${DIONE_SKIP_SETUP:-}" == 1 ]]; then
+    info "DIONE_SKIP_SETUP=1: skipping packages, Python and database setup."
+    return
+  fi
+  install_node_dependencies
+  setup_python_env
+  generate_prisma_client
+  setup_database
+  printf '\n'
+  ok "${C_BOLD}Setup complete.${C_RESET}"
+}
+
+build_app() {
+  step "Building Dione for production"
+  npm run build || die "Production build failed. See the output above."
+  [[ -f "$ROOT_DIR/.next/BUILD_ID" ]] || die "Build finished without creating .next/BUILD_ID."
+  ok "Dione production build is ready."
 }
 
 choose_port() {
@@ -119,20 +411,15 @@ PY
 
 start_app() {
   local mode="$1" host="$2" requested_port="$3" tunnel="$4" no_build="$5"
-  command -v node >/dev/null 2>&1 || die "Node.js is required."
-  command -v npm >/dev/null 2>&1 || die "npm is required."
-  [[ -f "$ROOT_DIR/package.json" ]] || die "Dione.sh must be in the Dione project root."
   if [[ "$mode" == "prod" && ! -f "$ROOT_DIR/.next/BUILD_ID" ]]; then
     if [[ "$no_build" == "yes" ]]; then die "No production build found. Run './Dione.sh build' first."; fi
     info "No production build found; building Dione now."
-    (cd "$ROOT_DIR" && npm run build) || die "Production build failed."
+    build_app
   fi
   if [[ "$tunnel" == "yes" ]]; then command -v cloudflared >/dev/null 2>&1 || die "Install cloudflared or omit --tunnel."; fi
-  command -v python3 >/dev/null 2>&1 || die "Python 3 is required for port selection and local auth setup."
+  step "Starting Dione"
   mkdir -p "$RUN_DIR"
-  local generated port app_pid="" tunnel_pid="" tunnel_url=""
-  generated="$(ensure_auth_secret)" || die "Could not prepare .env auth secret."
-  if [[ "$generated" == "generated" ]]; then info "Created a local AUTH_SECRET in .env."; fi
+  local port app_pid="" tunnel_pid="" tunnel_url=""
   port="$(choose_port "$requested_port")"
   [[ -n "$port" ]] || die "No available port found. Choose another with --port."
   export PORT="$port"
@@ -244,10 +531,14 @@ install_service() {
     id "$account" >/dev/null 2>&1 || die "Unknown system service user: $account"
     home_dir="$(getent passwd "$account" | cut -d: -f6)"
     unit_dir="/etc/systemd/system"
+    [[ -f "$ROOT_DIR/.next/BUILD_ID" ]] || die "Run './Dione.sh build' as the service account before installing the service."
   else
     account="$(id -un)"; home_dir="$HOME"; unit_dir="$HOME/.config/systemd/user"
+    if [[ ! -f "$ROOT_DIR/.next/BUILD_ID" ]]; then
+      run_setup
+      build_app
+    fi
   fi
-  [[ -f "$ROOT_DIR/.next/BUILD_ID" ]] || die "Run './Dione.sh build' as the service account before installing the service."
   mkdir -p "$unit_dir" "$RUN_DIR"
   unit_file="$unit_dir/$SERVICE_NAME"
   tunnel_arg=""
@@ -318,17 +609,21 @@ service_command() {
 
 case "$MODE" in
   help|-h|--help) usage ;;
+  setup)
+    (($# == 0)) || die "setup takes no options."
+    run_setup
+    info "Start Dione with ./Dione.sh (development) or ./Dione.sh prod." ;;
   build)
     (($# == 0)) || die "build takes no options."
-    command -v npm >/dev/null 2>&1 || die "npm is required."
-    (cd "$ROOT_DIR" && npm run build)
-    [[ -f "$ROOT_DIR/.next/BUILD_ID" ]] || die "Build finished without creating .next/BUILD_ID."
-    ok "Dione production build is ready." ;;
+    run_setup
+    build_app ;;
   dev|prod)
     parse_run_options "$@"
+    run_setup
     start_app "$MODE" "$RUN_HOST" "$RUN_PORT" "$RUN_TUNNEL" "$RUN_NO_BUILD" ;;
   serve)
     parse_run_options "$@"
+    run_setup
     start_app prod "$RUN_HOST" "$RUN_PORT" "$RUN_TUNNEL" no ;;
   service) service_command "$@" ;;
   status)

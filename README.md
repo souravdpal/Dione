@@ -37,14 +37,32 @@ Host command approval is a user confirmation step, not an operating-system sandb
 
 ## Requirements
 
-- Node.js 22 and npm (the production Docker image uses Node 22).
-- Python 3 and pip for Python skills.
+- Node.js 22 or newer and npm 10 or newer (the production Docker image uses Node 22).
+- Python 3.8 or newer with the `venv` module, for the launcher and Python skills.
 - Optional: `cloudflared` only if you want to expose Dione through a public Cloudflare Quick Tunnel.
 - Optional: Stockfish for chess engine play; `yt-dlp`'s supported JavaScript runtime (such as Deno) for some YouTube playback flows; Docker or Bubblewrap for stronger isolation of file-workspace tasks.
 
 ## Install and run locally
 
-From the repository root:
+From the repository root, run:
+
+```bash
+./Dione.sh
+```
+
+That single command sets everything up and starts the development server. The first run takes a few minutes; later runs skip finished steps and start in seconds. It:
+
+1. checks for Node.js, npm and Python 3, and explains what to install if one is missing or too old;
+2. creates `data/` and `.env` (copied from `.env.example`), filling in `DATABASE_URL` and a random `AUTH_SECRET` only when they are missing or empty;
+3. installs npm packages when `node_modules` is missing or `package.json`, `package-lock.json` or the Node.js version changed;
+4. creates `.venv` and installs `requirements.txt` for Python skills (a failure here is reported but does not stop the app);
+5. generates the Prisma client and applies `prisma/migrations` to `data/app.db`.
+
+Open the URL it prints (usually <http://127.0.0.1:3000>), create an account, then set the chat provider endpoint, model, and API key in **Settings**. Press Ctrl+C to stop.
+
+The database is managed with Prisma migrations, not `prisma db push`: `data/app.db` also holds chat, memory and vision tables that Prisma does not model, and `db push` would drop them. If `data/app.db` was created with `db push`, `Dione.sh` backs it up to `data/app.db.pre-baseline-*.bak` and records the existing migrations, or stops and shows the differences when the database does not match `prisma/schema.prisma`.
+
+Manual setup, if you prefer not to use the launcher:
 
 ```bash
 npm ci
@@ -52,12 +70,13 @@ python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install -r requirements.txt
 mkdir -p data
+[ -f .env ] || cp .env.example .env   # then set AUTH_SECRET to 32+ random characters
 npx prisma generate --schema prisma/schema.prisma
 npx prisma migrate deploy --schema prisma/schema.prisma
 npm run dev
 ```
 
-Open <http://localhost:3000>, create an account, then set the chat provider endpoint, model, and API key in **Settings**. The Python environment must be active when running the app if you want Python skills to use the packages installed above.
+With manual setup, the Python environment must be active when running the app if you want Python skills to use the packages installed above.
 
 To run a production build directly:
 
@@ -68,24 +87,26 @@ npm run start
 
 ### Dione launcher and optional tunnel
 
-`Dione.sh` starts the app locally by default. It creates a local `AUTH_SECRET` in `.env` when neither a valid `AUTH_SECRET` nor `JWT_SECRET` exists. The development command chooses a free port starting at `HINA_PORT`, then `PORT`, then `3000`; the production command builds automatically if needed.
+`Dione.sh` runs `dev` when given no command, and runs the setup steps above before `dev`, `prod`, `build` and the service's `serve`. `./Dione.sh setup` runs only the setup. It warns, without changing anything, when the `JWT_SECRET` or `AUTH_SECRET` used for sign-in is shorter than 32 characters. The development command chooses a free port starting at `HINA_PORT`, then `PORT`, then `3000`; the production command builds automatically if needed. Setup output from Prisma is kept in `.dione-run/setup.log`, and pip output in `.dione-run/pip-install.log`.
 
 ```bash
-./Dione.sh help
-./Dione.sh dev
+./Dione.sh --help
+./Dione.sh
 ./Dione.sh dev --port 3010
+./Dione.sh setup
 ./Dione.sh build
 ./Dione.sh prod
 ```
+
+Set `DIONE_SKIP_PYTHON=1` to skip the `.venv` step, or `DIONE_SKIP_SETUP=1` to skip package installation and database setup.
 
 Add `--tunnel` to `dev` or `prod` only when you want a public Cloudflare Quick Tunnel. `cloudflared` is required for that option. A Quick Tunnel URL is public; Dione sign-in still applies, so share the URL only with people you intend to reach.
 
 ### Run Dione as a system service
 
-On Linux with systemd, install a user service (starts when your user systemd manager runs):
+On Linux with systemd, install a user service (starts when your user systemd manager runs). It sets up and builds Dione first if no production build exists:
 
 ```bash
-./Dione.sh build
 ./Dione.sh service install
 ./Dione.sh service status
 ./Dione.sh service logs
@@ -106,7 +127,7 @@ Use `service start`, `stop`, or `restart` to control it, and `service uninstall`
 
 Open **Settings** after signing in to configure the chat model and optional providers. Chat, decision routing, RP, web search, image search/generation, speech, and transcription settings are separate. Provider credentials are stored server-side per account.
 
-- **Authentication:** Set `AUTH_SECRET` or `JWT_SECRET` to at least 32 random characters for any shared or public deployment. Do not use the built-in local fallback for a shared deployment. `Dione.sh` creates a secret in `.env` if missing; direct `npm run dev` does not.
+- **Authentication:** Set `AUTH_SECRET` or `JWT_SECRET` to at least 32 random characters for any shared or public deployment. Do not use the built-in local fallback for a shared deployment. `Dione.sh` creates a secret in `.env` if missing; direct `npm run dev` does not. `.env.example` lists the supported optional variables.
 - **Chess:** Install Stockfish and put it on `PATH`, or set `STOCKFISH_PATH` for the server process.
 - **Video:** Set an absolute local cache directory in the Local video player settings. Install `yt-dlp` from `requirements.txt` and a JavaScript runtime supported by the installed `yt-dlp` release.
 - **Host files:** Add only folders you intend Dione to browse. The app process must be able to read those folders.
