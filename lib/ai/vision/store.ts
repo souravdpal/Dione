@@ -81,6 +81,18 @@ function db() {
         expires_at INTEGER NOT NULL,
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
+
+      CREATE TABLE IF NOT EXISTS vision_seen_images (
+        user_id INTEGER NOT NULL,
+        conversation_id TEXT NOT NULL,
+        url_key TEXT NOT NULL,
+        title_signature TEXT NOT NULL DEFAULT '',
+        perceptual_hash TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        PRIMARY KEY (user_id, conversation_id, url_key)
+      );
+      CREATE INDEX IF NOT EXISTS vision_seen_conversation_idx
+        ON vision_seen_images(user_id, conversation_id, created_at DESC);
     `);
 
     const sessionCols = database.prepare("PRAGMA table_info(vision_search_sessions)").all() as Array<{ name: string }>;
@@ -446,11 +458,45 @@ export function clearVisionHistory(userId: number, options?: { includeSaved?: bo
   const clear = db().transaction(() => {
     const sessions = db().prepare("DELETE FROM vision_search_sessions WHERE user_id = ?").run(userId).changes;
     const feedback = db().prepare("DELETE FROM vision_image_feedback WHERE user_id = ?").run(userId).changes;
+    db().prepare("DELETE FROM vision_seen_images WHERE user_id = ?").run(userId);
     const saved = options?.includeSaved ? db().prepare("DELETE FROM vision_saved_images WHERE user_id = ?").run(userId).changes : 0;
     const cache = db().prepare("DELETE FROM vision_query_cache").run().changes;
     return { sessions, feedback, saved, cache };
   });
   return clear();
+}
+
+export interface VisionSeenSet {
+  urls: string[];
+  titleSignatures: string[];
+  hashes: string[];
+}
+
+/** Images already shown in this conversation, newest first, so later searches do not repeat them. */
+export function getVisionSeenSet(userId: number, conversationId: string, limit = 800): VisionSeenSet {
+  const rows = db().prepare(`SELECT url_key, title_signature, perceptual_hash FROM vision_seen_images
+    WHERE user_id = ? AND conversation_id = ? ORDER BY created_at DESC LIMIT ?`)
+    .all(userId, conversationId, limit) as Array<{ url_key: string; title_signature: string; perceptual_hash: string }>;
+  return {
+    urls: rows.map((row) => row.url_key),
+    titleSignatures: rows.map((row) => row.title_signature).filter(Boolean),
+    hashes: rows.map((row) => row.perceptual_hash).filter(Boolean),
+  };
+}
+
+export function recordVisionSeen(userId: number, conversationId: string, entries: Array<{ urlKey: string; titleSignature: string; perceptualHash?: string }>) {
+  if (!entries.length) return;
+  const insert = db().prepare(`INSERT INTO vision_seen_images (user_id, conversation_id, url_key, title_signature, perceptual_hash)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(user_id, conversation_id, url_key) DO UPDATE SET created_at = datetime('now')`);
+  db().transaction(() => {
+    for (const entry of entries) {
+      if (entry.urlKey) insert.run(userId, conversationId, entry.urlKey.slice(0, 2000), entry.titleSignature.slice(0, 300), entry.perceptualHash ?? "");
+    }
+    db().prepare(`DELETE FROM vision_seen_images WHERE user_id = ? AND conversation_id = ? AND rowid NOT IN
+      (SELECT rowid FROM vision_seen_images WHERE user_id = ? AND conversation_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 800)`)
+      .run(userId, conversationId, userId, conversationId);
+  })();
 }
 
 export function visionResultsForChat(session: VisionSearchSession, savedIds?: Set<string>) {

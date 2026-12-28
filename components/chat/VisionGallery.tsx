@@ -77,6 +77,23 @@ function domainOf(url?: string) {
   }
 }
 
+function SourceBadge({ item, large = false }: { item: ChatSearchResult; large?: boolean }) {
+  const domain = domainOf(item.url) || domainOf(item.imageUrl);
+  if (!domain) return null;
+  return (
+    <a
+      href={item.url}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={item.provider ? `${domain} · via ${item.provider}` : domain}
+      onClick={(event) => event.stopPropagation()}
+      className={`absolute z-[2] hidden max-w-[62%] items-center truncate rounded-full bg-black/55 font-medium text-white/95 ring-1 ring-white/15 backdrop-blur-md transition hover:bg-black/80 group-hover:flex group-focus-within:flex ${large ? "left-3 top-3 px-3 py-1.5 text-[11px]" : "left-2.5 top-2.5 px-2 py-1 text-[10px]"}`}
+    >
+      <span className="truncate">{domain}</span>
+    </a>
+  );
+}
+
 export function VisionGallerySkeleton({ count = 4 }: { count?: number }) {
   const isTwoOrFour = count === 2 || count === 4;
   return (
@@ -382,6 +399,8 @@ export function VisionGallery({
             onImageClick={() => handleOpen(index)}
           />
 
+          <SourceBadge item={item} />
+
           {/* Liquid hover-only glass controls */}
           <div className="absolute right-2.5 top-2.5 z-[2] hidden items-center gap-1 group-hover:flex group-focus-within:flex">
             <a
@@ -485,6 +504,8 @@ export function VisionGallery({
                   fallbackClassName="h-full min-h-64 w-full"
                   onImageClick={() => handleOpen(safeHeroIdx)}
                 />
+
+                <SourceBadge item={heroItem} large />
 
                 {/* Top-right frosted glass actions */}
                 <div className="absolute right-3 top-3 z-[2] flex items-center gap-1.5">

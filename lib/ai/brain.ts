@@ -1323,7 +1323,7 @@ export async function generateAIResponse(input: {
   const manageFilesSkill = hasNonImageUploads || fileIntent || hasConversationFiles || decisionPlan.needsShell || decisionPlan.needsFiles || decisionPlan.source === "auto" ? await loadModeSkill(mode, "manage-files") : null;
   const canRunManageFiles = Boolean(manageFilesSkill?.executable && manageFilesSkill.functions.length);
   const visualExplainerSkill = await loadModeSkill(mode, "visual-explainer");
-  const automaticImageSubject = input.mode === "live" || fileIntent || userRequestsVideo
+  const automaticImageSubject = input.mode === "live" || fileIntent || userRequestsVideo || hasNewUploads
     ? ""
     : automaticImageSearchSubject(input.query);
 
@@ -1353,12 +1353,9 @@ export async function generateAIResponse(input: {
     /\b(?:find|search|fetch|pull up|show me|give me|get me|more|another|different|next page)\b/i.test(input.query);
   const hasExplicitImageWords =
     /\b(?:images?|photos?|pictures?|pics?|wallpapers?|portraits?|candid|photoshoot|posters?|gallery)\b/i.test(input.query);
-  const hasCurrentAttachments = Boolean(
-    Array.isArray((input as any).attachments) && (input as any).attachments.length > 0
-  );
   const isExplicitVisionCommand = Boolean(
     !isVideoOrMusicTurn &&
-    !hasCurrentAttachments &&
+    !hasNewUploads &&
     !(refersToUploadedOrQuestion && !hasExplicitSearchVerb) &&
     previousVisionSession &&
     understoodVision &&
@@ -1492,17 +1489,21 @@ export async function generateAIResponse(input: {
     input.onEvent?.({ type: "tool_start", id: liveSearchId, tool: "web_search", label: "Searching the web" });
     try {
       const liveImageId = `${liveSearchId}-images`;
-      const search = await searchWebWithImages(userId, input.query, {
-        onWebResults: (webResults) => input.onEvent?.({ type: "tool_result", id: liveSearchId, tool: "web_search", label: `Found ${webResults.results.length} web results`, status: "complete", search: toChatSearch(webResults, "web") }),
-        onImageSearch: () => input.onEvent?.({ type: "tool_start", id: liveImageId, tool: "web_image_search", label: requestedImageCount(input.query) ? `Finding up to ${requestedImageCount(input.query)} images` : "Finding a handful of related images" }),
-      }, requestedImageCount(input.query), input.query, { conversationId, previous: previousVisionSession, history: promptHistory });
+      const wantsLiveImages = !hasNewUploads && !automaticImageGalleryShown && (hasExplicitImageWords || Boolean(requestedImageCount(input.query)));
+      const search = wantsLiveImages
+        ? await searchWebWithImages(userId, input.query, {
+          onWebResults: (webResults) => input.onEvent?.({ type: "tool_result", id: liveSearchId, tool: "web_search", label: `Found ${webResults.results.length} web results`, status: "complete", search: toChatSearch(webResults, "web") }),
+          onImageSearch: () => input.onEvent?.({ type: "tool_start", id: liveImageId, tool: "web_image_search", label: requestedImageCount(input.query) ? `Finding up to ${requestedImageCount(input.query)} images` : "Finding a handful of related images" }),
+        }, requestedImageCount(input.query), input.query, { conversationId, previous: previousVisionSession, history: promptHistory })
+        : await searchForUser(userId, input.query, "web");
+      if (!wantsLiveImages) input.onEvent?.({ type: "tool_result", id: liveSearchId, tool: "web_search", label: `Found ${search.results.length} web results`, status: "complete", search: toChatSearch(search, "web") });
       if (search.imageSearchId) emittedSearchIds.push(search.imageSearchId);
       webSearchContext = search.results.length
         ? `Live web results (${search.provider}):\n${search.results.map((item, index) => `[${index + 1}] ${item.title}\n${item.url}\n${item.content.slice(0, 1400)}`).join("\n\n")}`
         : `Live web search via ${search.provider} found no results.`;
       if (search.answer) webSearchContext = `${webSearchContext}\n\nSearch summary: ${search.answer.slice(0, 1000)}`;
       const images = search.imageResults ?? [];
-      input.onEvent?.({ type: "tool_result", id: liveImageId, tool: "web_image_search", label: images.length ? `Found ${images.length} related images` : "No related images were returned by the configured image search", status: images.length ? "complete" : search.imageError ? "error" : "complete", search: toChatSearch(search, "images") });
+      if (wantsLiveImages) input.onEvent?.({ type: "tool_result", id: liveImageId, tool: "web_image_search", label: images.length ? `Found ${images.length} related images` : "No related images were returned by the configured image search", status: images.length ? "complete" : search.imageError ? "error" : "complete", search: toChatSearch(search, "images") });
       if (images.length) webSearchContext += `\n\nRelated images:\n${images.slice(0, 5).map((item, index) => `[image ${index + 1}] ${item.title}\n${item.imageUrl ?? item.thumbnailUrl ?? item.url}\n${item.url}`).join("\n\n")}`;
     } catch (error) {
       webSearchContext = `Live web search was unavailable: ${error instanceof Error ? error.message : "search failed"}. Do not claim to have searched the web.`;
@@ -1559,7 +1560,7 @@ export async function generateAIResponse(input: {
     "YouTube & video intent: Use your own judgment to call music-videos.search_youtube_videos proactively whenever real YouTube videos would help answer the user—tutorials, courses, walkthroughs, demos, talks, reviews, coding guides, comparisons, or channel recommendations—even if the user did not explicitly command a YouTube search. Never tell the user to \"search on YT\" yourself, never emit fake XML tags like <hina-track-list ... /> or <hina-video ... />, and never invent or guess video titles/topics from memory. Always call music-videos.search_youtube_videos (with sort_by='latest' when the user asks for new/latest/recent uploads) or web_search first, then base recommendations strictly on the returned results and dates. Use music-videos.search_music or search_music_videos for songs and music videos, and web.search_videos as a fallback if music-videos returns no useful results. When the user gives a YouTube URL and asks to play it, use player.play_video to open it in the local in-chat player; Play in Dione on music-videos cards uses that same local player. Never replace a failed local playback request with a YouTube iframe or pretend playback started; state the actual player error.",
     "Local video startup is asynchronous: player.play_video returns state=preparing as soon as the in-chat player opens, while yt-dlp resolves the stream in the background. Say it is preparing, without promising the source will work or implying playback has started. The player reports success or the exact failure when stream preparation completes.",
     "You can make multiple tool calls across rounds. Read each tool result, then decide whether another tool is needed before answering. Never expose hidden chain-of-thought; brief user-visible action updates are handled separately.",
-    `In every chat mode, keep image search in service of the conversation: write a natural reply first and add visuals only when useful or requested. ${automaticImageGalleryShown ? `A gallery is already attached in chat; continue your normal reply about ${automaticImageSubject || imageSearchSubject} without searching again, and never ask if the user wants to see them.` : "If you choose to add images, call the image-search tool and keep talking naturally as if the photos are already right there—never announce the search or ask 'Would you like to see them?'."} For casual conversation, choose a small two-image square medium presentation with <hina-gallery layout='row' ratio='1:1' size='medium' limit='2' captions='below' />. Use a different layout or larger set only when the user asks for browsing, comparison, wallpapers, or another specific visual format. The tag is a presentation choice; never create HTML/JSX cards or raw image markup for Dione Vision results.`,
+    `In every chat mode, keep image search in service of the conversation: write a natural reply first and add visuals only when useful or requested.${hasNewUploads ? " The user attached files to this message: answer about them and do not search for images unless the user explicitly asks for more pictures." : ""} ${automaticImageGalleryShown ? `A gallery is already attached in chat; continue your normal reply about ${automaticImageSubject || imageSearchSubject} without searching again, and never ask if the user wants to see them.` : "If you choose to add images, call the image-search tool and keep talking naturally as if the photos are already right there—never announce the search or ask 'Would you like to see them?'."} For casual conversation, choose a small two-image square medium presentation with <hina-gallery layout='row' ratio='1:1' size='medium' limit='2' captions='below' />. Use a different layout or larger set only when the user asks for browsing, comparison, wallpapers, or another specific visual format. The tag is a presentation choice; never create HTML/JSX cards or raw image markup for Dione Vision results.`,
     "Gallery controls: use layout (hero, row, grid, carousel, masonry), size (compact, medium, large), ratio (16:9, 16:10, 4:3, 1:1, 3:4, 4:5, 9:16), or shape (landscape, wide, square, portrait, tall), columns (1-4), limit (1-24), captions (below, overlay, none), and optional title. Example: <hina-gallery layout='grid' shape='portrait' size='large' columns='3' limit='9' captions='below' title='Portraits' />. Explicit tag settings are authoritative: do not replace them based on prose, subject, orientation, or result count.",
     "Gallery tag controls: a self-closing <hina-gallery> tag directly sets layout (hero, row, grid, carousel, masonry), size (compact, medium, large), ratio (16:9, 16:10, 4:3, 1:1, 3:4, 4:5, 9:16) or shape (landscape, wide, square, portrait, tall), columns (1-4), limit (1-24), captions (below, overlay, none), and optional title. Example: <hina-gallery layout='grid' shape='portrait' size='large' columns='3' limit='9' captions='below' title='Portraits' />. Explicit tag settings must be rendered as written; never replace them using subject or prose heuristics.",
     mode === "coding" || mode === "agentic" || mode === "live" ? "Subagents: for multi-part research, comparisons, or code investigations with independent parts, call delegate_subagents once with 2-4 focused tasks (add a critic or verifier when correctness matters). Skip it for simple questions, casual chat, and single lookups. You still write the final answer and make any edits yourself." : "",

@@ -49,7 +49,7 @@ The default runtime database is `data/app.db`. Several modules open it directly,
 | Users and base chat settings | `prisma/schema.prisma`, `prisma/migrations/`, `lib/db.ts` | Prisma `User` and `Settings` models. The schema points at `data/app.db`. |
 | Extended per-user settings | `lib/setting/settings.ts` | `VoiceSettings` is created and read with raw SQL through Prisma; non-base fields such as decision, search, voice, RP, PC path, and persona settings are JSON in that table. |
 | Chats and conversation state | `lib/ai/memory.ts` | `better-sqlite3` tables for sessions, messages, artifacts, task state, chess, RP characters, player history, long-term memory, and FTS indexes. |
-| Vision searches and feedback | `lib/ai/vision/store.ts` | `better-sqlite3` tables for search sessions, saved images, feedback, and query cache. Defaults to `data/app.db`; `HINA_VISION_DB_PATH` can override this database path. |
+| Vision searches and feedback | `lib/ai/vision/store.ts` | `better-sqlite3` tables for search sessions, saved images, feedback, query cache, and the per-conversation seen-image set (`vision_seen_images`) that keeps later searches from repeating images. Defaults to `data/app.db`; `HINA_VISION_DB_PATH` can override this database path. |
 
 The auth and chat tables are not all represented in Prisma migrations. `memory.ts` and the vision store create and evolve their tables at runtime. For schema changes, first find which implementation owns the table; do not add a Prisma migration for a table maintained by another layer without planning the transition. Never reset a real user's database as a debugging shortcut.
 

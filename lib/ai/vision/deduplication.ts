@@ -86,7 +86,7 @@ export function perceptualHashDistance(first: string, second: string) {
   return distance;
 }
 
-function titleSignature(title: string) {
+export function titleSignature(title: string) {
   return imageQueryTokens(title)
     .filter((token) => !/^(?:image|photo|picture|portrait|wallpaper|download|free|hd|4k)$/i.test(token))
     .sort()
@@ -99,6 +99,7 @@ export function deduplicateVisionResults(
     priorHashes?: string[];
     priorUrls?: string[];
     priorIds?: string[];
+    priorTitleSignatures?: string[];
     hashThreshold?: number;
   } | string[] = {},
 ) {
@@ -106,7 +107,7 @@ export function deduplicateVisionResults(
   const threshold = opts.hashThreshold ?? 6;
   const urls = new Set<string>((opts.priorUrls ?? []).map(normalizeImageUrl));
   const ids = new Set<string>(opts.priorIds ?? []);
-  const titles = new Set<string>();
+  const titles = new Set<string>(opts.priorTitleSignatures ?? []);
   const hashes = [...(opts.priorHashes ?? [])];
 
   return results.filter((result) => {

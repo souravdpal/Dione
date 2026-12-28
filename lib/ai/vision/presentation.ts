@@ -70,9 +70,23 @@ export function parseGalleryDirective(content: string): {
   });
 
   return {
-    cleanContent: cleanContent.replace(/\n{3,}/g, "\n\n").trim(),
+    cleanContent: stripPartialDirective(cleanContent.replace(CLOSING_DIRECTIVE_RE, "")).replace(/\n{3,}/g, "\n\n").trim(),
     presentation,
   };
+}
+
+const CLOSING_DIRECTIVE_RE = /<\/(?:(?:hina|dione|vina)-gallery|hina-music-card|hina-track-list|hina-video-list|image[- ]gallery|gallery)\s*>/gi;
+const DIRECTIVE_NAMES = ["hina-gallery", "dione-gallery", "vina-gallery", "hina-music-card", "hina-track-list", "hina-video-list", "image-gallery", "gallery"];
+
+/** Hides a directive that is still streaming in, such as a trailing `<dione-gall` or `<hina-gallery layout='gr`. */
+function stripPartialDirective(content: string) {
+  const partial = content.match(/<\/?([a-z-]*)(\s[^<>]*)?$/i);
+  if (!partial) return content;
+  const name = partial[1].toLowerCase();
+  const isDirectivePrefix = name
+    ? DIRECTIVE_NAMES.some((directive) => directive.startsWith(name) || (partial[2] !== undefined && directive === name))
+    : partial[2] === undefined;
+  return isDirectivePrefix ? content.slice(0, partial.index) : content;
 }
 
 export function ratioToCssClass(ratio: GalleryRatio, fallback: "landscape" | "portrait" | "square" = "landscape"): string {

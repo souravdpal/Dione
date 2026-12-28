@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { deduplicateVisionResults } from "./deduplication";
+import { deduplicateVisionResults, normalizeImageUrl, titleSignature } from "./deduplication";
 import { validateCandidateBatch } from "./image_validator";
 import { availableImageProviders, searchAcrossProviders } from "./providers";
 import type { ImageSearchProvider, MultiProviderSearchResult } from "./providers/types";
@@ -11,7 +11,9 @@ import {
   getCachedVisionQuery,
   getLatestVisionSearchSession,
   getVisionFeedbackProfile,
+  getVisionSeenSet,
   recordVisionFeedback,
+  recordVisionSeen,
   saveVisionSearchSession,
   setCachedVisionQuery,
 } from "./store";
@@ -168,20 +170,26 @@ export async function searchVisionGallery(input: {
     throw new Error(firstError);
   }
 
-  // Deduplicate raw provider results before probing bytes
+  // Deduplicate raw provider results before probing bytes. Everything already
+  // shown in this conversation is excluded, not only the previous page.
+  const seen = getVisionSeenSet(input.userId, conversationId);
+  const continuing = (spec.action === "paginate" || spec.action === "refine") && previous;
   const priorIds = [
     ...(input.options?.excludeResultIds ?? []),
-    ...((spec.action === "paginate" || spec.action === "refine") && previous ? previous.results.map((r) => r.id) : []),
+    ...(continuing ? previous.results.map((r) => r.id) : []),
   ];
-  const priorUrls = (spec.action === "paginate" || spec.action === "refine") && previous ? previous.results.map((r) => r.imageUrl) : [];
-  const priorHashes = (spec.action === "paginate" || spec.action === "refine") && previous
-    ? previous.results.map((r) => r.perceptualHash).filter((h): h is string => Boolean(h))
-    : [];
+  const priorUrls = [...seen.urls, ...(continuing ? previous.results.map((r) => r.imageUrl) : [])];
+  const priorHashes = [
+    ...seen.hashes,
+    ...(continuing ? previous.results.map((r) => r.perceptualHash).filter((h): h is string => Boolean(h)) : []),
+  ];
+  const priorTitleSignatures = seen.titleSignatures;
 
   const preDeduped = deduplicateVisionResults(multiResult.results, {
     priorIds,
     priorUrls,
     priorHashes,
+    priorTitleSignatures,
   });
 
   // Rank provider metadata first so byte downloads and sharpness checks are
@@ -231,6 +239,7 @@ export async function searchVisionGallery(input: {
     priorIds,
     priorUrls,
     priorHashes,
+    priorTitleSignatures,
   });
 
   const ranked = rankVisionResults(
@@ -282,6 +291,11 @@ export async function searchVisionGallery(input: {
     provider: summarizeProviderNames(multiResult.statuses),
     diagnostics,
   });
+  recordVisionSeen(input.userId, conversationId, pageResults.map((result) => ({
+    urlKey: normalizeImageUrl(result.imageUrl),
+    titleSignature: titleSignature(result.title),
+    ...(result.perceptualHash ? { perceptualHash: result.perceptualHash } : {}),
+  })));
 
   return {
     action: spec.action,

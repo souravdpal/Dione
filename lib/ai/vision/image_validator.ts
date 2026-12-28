@@ -319,6 +319,25 @@ export function validateResolutionAgainstSpec(
   return { ok: true };
 }
 
+// Stock sites serve watermarked previews from these hosts.
+const WATERMARKED_IMAGE_HOSTS = /(?:^|\.)(?:shutterstock\.com|alamy\.com|dreamstime\.com|123rf\.com|depositphotos\.com|istockphoto\.com|gettyimages\.com|bigstockphoto\.com|canstockphoto\.com|stock\.adobe\.com|ftcdn\.net|vectorstock\.com|pond5\.com)$/;
+// Signed or proxied URLs that expire, block hotlinking, or only ever serve a small thumbnail.
+const UNRELIABLE_IMAGE_HOSTS = /(?:^|\.)(?:fbcdn\.net|fbsbx\.com|cdninstagram\.com|encrypted-tbn\d*\.gstatic\.com|tbn\d*\.gstatic\.com|lookaside\.instagram\.com|media\.licdn\.com|static\.xx\.fbcdn\.net)$/;
+const THUMBNAIL_PATH = /(?:\/(?:60x60|75x75|100x100|150x150)\/|\/(?:default|mqdefault|sddefault)\.jpg$|[?&](?:w|width)=(?:[1-9]\d?|1[0-9]\d)(?:&|$)|\/th\/id\/|[_-](?:thumb|thumbnail|tn|small)\.(?:jpe?g|png|webp)$)/i;
+const WATERMARK_TEXT = /\b(?:watermark(?:ed)?|stock (?:photo|image|illustration|vector)|royalty[- ]free|preview only)\b/i;
+
+/** Cheap pre-download filter for results that would render as watermarked previews, thumbnails, or broken images. */
+export function staticJunkImageReason(item: Pick<VisionImageResult, "imageUrl" | "title">): string | undefined {
+  let parsed: URL;
+  try { parsed = new URL(item.imageUrl); } catch { return "Invalid image URL"; }
+  const host = parsed.hostname.toLowerCase();
+  if (WATERMARKED_IMAGE_HOSTS.test(host)) return "Watermarked stock preview";
+  if (UNRELIABLE_IMAGE_HOSTS.test(host)) return "Image host blocks hotlinking or expires links";
+  if (THUMBNAIL_PATH.test(`${parsed.pathname}${parsed.search}`)) return "Tiny thumbnail image rejected";
+  if (WATERMARK_TEXT.test(item.title) || /(?:^|[/_-])(?:watermark|wm)(?:[/_.-]|$)/i.test(parsed.pathname)) return "Watermarked image";
+  return undefined;
+}
+
 export async function validateCandidateBatch(
   candidates: VisionImageResult[],
   spec: ImageQuerySpec,
@@ -365,6 +384,12 @@ export async function validateCandidateBatch(
 
     if (item.mimeType && (item.mimeType === "image/svg+xml" || !item.mimeType.startsWith("image/"))) {
       rejected.push({ id: item.id, reason: `Unsupported MIME type: ${item.mimeType}` });
+      continue;
+    }
+
+    const junkReason = staticJunkImageReason(item);
+    if (junkReason) {
+      rejected.push({ id: item.id, reason: junkReason });
       continue;
     }
 
