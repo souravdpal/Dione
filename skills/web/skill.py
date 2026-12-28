@@ -303,6 +303,84 @@ def search_text(
         return {"ok": False, "error": str(error)}
 
 
+_IMAGE_JUNK = _re.compile(
+    r"(?:^|[/_.-])(?:logo|icon|favicon|sprite|avatar-default|placeholder|blank|spacer|banner-ad|badge|emoji|thumb-default)(?:[/_.-]|$)",
+    _re.I,
+)
+
+
+def _run_ddgs_images(q: str, region: str, safe: str, time_cap: str | None, size, type_image, layout, limit: int, backend: str) -> list[dict]:
+    try:
+        with DDGS(timeout=8) as ddgs:
+            raw = list(ddgs.images(query=q, region=region, safesearch=safe, timelimit=time_cap, size=size,
+                                   type_image=type_image, layout=layout, max_results=limit, backend=backend))
+        return [{
+            "title": str(item.get("title", "")),
+            "image": str(item.get("image", "")),
+            "thumbnail": str(item.get("thumbnail", "")),
+            "source_url": str(item.get("url", "")),
+            "width": item.get("width"),
+            "height": item.get("height"),
+            "provider": f"ddgs:{backend}",
+        } for item in raw if item.get("image")]
+    except Exception:
+        return []
+
+
+def _run_commons_images(q: str, limit: int) -> list[dict]:
+    """Free, keyless Wikimedia Commons file search with direct URLs and dimensions."""
+    try:
+        r = _req.get(
+            "https://commons.wikimedia.org/w/api.php",
+            params={
+                "action": "query", "format": "json", "generator": "search", "gsrnamespace": 6,
+                "gsrsearch": f"{q} filetype:bitmap", "gsrlimit": min(limit, 30),
+                "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata", "iiurlwidth": 640,
+            },
+            headers=_WIKI_UA, timeout=6,
+        )
+        if r.status_code != 200:
+            return []
+        pages = sorted(r.json().get("query", {}).get("pages", {}).values(), key=lambda page: page.get("index", 0))
+        out = []
+        for page in pages:
+            info = (page.get("imageinfo") or [{}])[0]
+            if not str(info.get("mime", "")).startswith("image/") or not info.get("url"):
+                continue
+            meta = info.get("extmetadata") or {}
+            title = _re.sub(r"<[^>]+>", "", str((meta.get("ObjectName") or {}).get("value", "")))
+            title = title or str(page.get("title", "")).removeprefix("File:").rsplit(".", 1)[0]
+            out.append({
+                "title": " ".join(title.split()),
+                "image": info["url"],
+                "thumbnail": info.get("thumburl") or info["url"],
+                "source_url": info.get("descriptionurl") or info["url"],
+                "width": info.get("width"),
+                "height": info.get("height"),
+                "provider": "wikimedia-commons",
+                "license": _re.sub(r"<[^>]+>", "", str((meta.get("LicenseShortName") or {}).get("value", ""))) or None,
+            })
+        return out
+    except Exception:
+        return []
+
+
+def _image_is_junk(item: dict, min_width: int, min_height: int) -> bool:
+    url = item["image"]
+    path = _up.urlsplit(url).path.lower()
+    if _IMAGE_JUNK.search(path) or path.endswith((".svg", ".ico")):
+        return True
+    if path.rsplit(".", 1)[-1] in {"html", "htm", "php", "asp", "aspx", "js", "css", "json"}:
+        return True
+    width, height = item.get("width"), item.get("height")
+    if isinstance(width, int) and isinstance(height, int) and width and height:
+        if width < min_width or height < min_height:
+            return True
+        if max(width, height) / max(1, min(width, height)) > 4.5:
+            return True
+    return False
+
+
 def search_images(
     query: str,
     max_results: int = 10,
@@ -313,8 +391,12 @@ def search_images(
     type_image: str | None = None,
     layout: str | None = None,
     backend: str = "all",
+    min_width: int = 400,
+    min_height: int = 300,
+    exclude_urls: list[str] | None = None,
+    exclude_domains: list[str] | None = None,
 ) -> dict:
-    """Search for direct full-resolution image URLs and image metadata."""
+    """Search free image providers in parallel and return deduplicated, filtered full-resolution image URLs."""
     try:
         clean_query, limit, safe, time_cap = _validate_common(query, max_results, safesearch, timelimit)
         if size is not None and size not in ALLOWED_IMAGE_SIZES:
@@ -325,34 +407,59 @@ def search_images(
             raise ValueError(f"layout must be None or one of {sorted(ALLOWED_IMAGE_LAYOUTS)}.")
         if backend not in IMAGE_BACKENDS:
             raise ValueError(f"backend must be one of {sorted(IMAGE_BACKENDS)}.")
+        for name, value in (("min_width", min_width), ("min_height", min_height)):
+            if not isinstance(value, int) or isinstance(value, bool) or not (0 <= value <= 8000):
+                raise ValueError(f"{name} must be an integer between 0 and 8000.")
+        seen_urls = {_canon_url(str(url)) for url in (exclude_urls or [])[:500] if isinstance(url, str)}
+        blocked = tuple(str(domain).lower().removeprefix("www.") for domain in (exclude_domains or [])[:50] if isinstance(domain, str) and domain.strip())
 
-        with DDGS() as ddgs:
-            raw = list(
-                ddgs.images(
-                    query=clean_query,
-                    region=region,
-                    safesearch=safe,
-                    timelimit=time_cap,
-                    size=size,
-                    type_image=type_image,
-                    layout=layout,
-                    max_results=limit,
-                    backend=backend,
-                )
-            )
-        results = [
-            {
-                "title": item.get("title", ""),
-                "image": item.get("image", ""),
-                "thumbnail": item.get("thumbnail", ""),
-                "source_url": item.get("url", ""),
-                "width": item.get("width"),
-                "height": item.get("height"),
-            }
-            for item in raw
-            if item.get("image")
-        ]
-        return {"ok": True, "query": clean_query, "count": len(results), "results": results}
+        # Commons has no layout, size, or recency filters, so it only joins unfiltered searches.
+        use_commons = not (size or type_image not in (None, "photo") or layout or time_cap)
+        fetch = min(MAX_RESULTS_CAP, limit + 12)
+        statuses: dict[str, int] = {}
+        merged: list[dict] = []
+        with _cf.ThreadPoolExecutor(max_workers=2) as ex:
+            futures = {ex.submit(_run_ddgs_images, clean_query, region, safe, time_cap, size, type_image, layout, fetch, backend): "ddgs"}
+            if use_commons:
+                futures[ex.submit(_run_commons_images, clean_query, min(30, fetch))] = "wikimedia-commons"
+            try:
+                for future in _cf.as_completed(futures, timeout=_FANOUT_DEADLINE + 3):
+                    batch = future.result() or []
+                    statuses[futures[future]] = len(batch)
+                    merged.extend(batch)
+            except _cf.TimeoutError:
+                pass
+
+        results: list[dict] = []
+        seen_titles: set[tuple[str, str]] = set()
+        for item in merged:
+            key = _canon_url(item["image"])
+            if key in seen_urls:
+                continue
+            domain = _domain_of(item["source_url"] or item["image"])
+            if blocked and any(domain == b or domain.endswith(f".{b}") for b in blocked):
+                continue
+            if _image_is_junk(item, min_width, min_height):
+                continue
+            # The same long title on the same site is almost always one image at several sizes.
+            title_key = (_re.sub(r"\W+", " ", item["title"].lower()).strip(), domain)
+            if len(title_key[0]) > 12 and title_key in seen_titles:
+                continue
+            seen_urls.add(key)
+            seen_titles.add(title_key)
+            results.append({k: v for k, v in item.items() if v is not None})
+        # Interleave providers so a single engine cannot fill the whole page.
+        by_provider: dict[str, list[dict]] = {}
+        for item in results:
+            by_provider.setdefault(item["provider"].split(":")[0], []).append(item)
+        interleaved: list[dict] = []
+        while any(by_provider.values()) and len(interleaved) < limit:
+            for bucket in by_provider.values():
+                if bucket and len(interleaved) < limit:
+                    interleaved.append(bucket.pop(0))
+        if not interleaved and not any(statuses.values()):
+            return {"ok": False, "error": "Every image provider failed or returned nothing.", "providers": statuses}
+        return {"ok": True, "query": clean_query, "count": len(interleaved), "providers": statuses, "results": interleaved}
     except Exception as error:
         return {"ok": False, "error": str(error)}
 

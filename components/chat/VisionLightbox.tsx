@@ -56,13 +56,15 @@ export function VisionLightbox({
       if (event.key === "Escape") onClose();
       else if (event.key === "ArrowLeft" && activeIndex > 0) onNavigate(activeIndex - 1);
       else if (event.key === "ArrowRight" && activeIndex < items.length - 1) onNavigate(activeIndex + 1);
+      else if (event.key.toLowerCase() === "s" && !event.metaKey && !event.ctrlKey && !event.altKey) onToggleSave(item);
+      else if (event.key.toLowerCase() === "z" && !event.metaKey && !event.ctrlKey && !event.altKey) setFitMode((mode) => mode === "fit" ? "zoom" : "fit");
     };
     window.addEventListener("keydown", onKeyDown);
     return () => {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [item, activeIndex, items.length, onClose, onNavigate]);
+  }, [item, activeIndex, items.length, onClose, onNavigate, onToggleSave]);
 
   if (!item || typeof document === "undefined") return null;
 
@@ -114,7 +116,7 @@ export function VisionLightbox({
           <button
             type="button"
             onClick={() => setFitMode((m) => (m === "fit" ? "zoom" : "fit"))}
-            title={fitMode === "fit" ? "Inspect 100% zoom" : "Fit to screen"}
+            title={fitMode === "fit" ? "Inspect 100% zoom (Z)" : "Fit to screen (Z)"}
             className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-3 py-1.5 text-xs font-medium text-zinc-100 transition hover:bg-white/20"
           >
             {fitMode === "fit" ? <Maximize2 className="h-3.5 w-3.5" /> : <Minimize2 className="h-3.5 w-3.5" />}
@@ -124,7 +126,7 @@ export function VisionLightbox({
           <button
             type="button"
             onClick={() => onToggleSave(item)}
-            title={isSaved ? "Remove from saved" : "Save image"}
+            title={isSaved ? "Remove from saved (S)" : "Save image (S)"}
             aria-pressed={isSaved}
             className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition ${
               isSaved

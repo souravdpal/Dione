@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { AlertCircle, Files, Gauge, RefreshCw, Search, Terminal, X } from "lucide-react";
 import type { ChatActionFile, SkillGuiArtifact } from "@/interface";
+import type { ChatWorkspaceTab } from "@/interface/chat";
 import { DiffCard } from "./DiffCard";
 import { FileStatusBadge } from "./ActionCard";
 import { WorkspaceCommit } from "./WorkspaceCommit";
@@ -14,11 +15,17 @@ type WorkspaceData = {
   containerStatus?: "running" | "stopped" | "not_created" | "unavailable";
 };
 type Tab = "Files" | "Changes" | "Terminal" | "System";
+const TAB_FOR_CONTROL: Record<ChatWorkspaceTab, Tab> = { files: "Files", changes: "Changes", terminal: "Terminal", preview: "Files", problems: "Files", system: "System" };
 const changeStates = new Set<string>(["modified", "added", "deleted"]);
 const isChangeState = (state: string | undefined): state is ChatActionFile["status"] => changeStates.has(state ?? "");
 
-export function WorkspacePanel({ open, onClose, conversationId, networkPolicy, onCount }: { open: boolean; onClose: () => void; conversationId: string; networkPolicy: string; onCount?: (count: number) => void }) {
+export function WorkspacePanel({ open, tabRequest, onClose, conversationId, networkPolicy, onCount }: { open: boolean; tabRequest?: { tab: ChatWorkspaceTab; nonce: number } | null; onClose: () => void; conversationId: string; networkPolicy: string; onCount?: (count: number) => void }) {
   const [tab, setTab] = useState<Tab>("Files");
+  const [handledTabRequest, setHandledTabRequest] = useState(0);
+  if (tabRequest && tabRequest.nonce !== handledTabRequest) {
+    setHandledTabRequest(tabRequest.nonce);
+    setTab(TAB_FOR_CONTROL[tabRequest.tab]);
+  }
   const [data, setData] = useState<WorkspaceData | null>(null);
   const [error, setError] = useState("");
   const [selectedDiff, setSelectedDiff] = useState<SkillGuiArtifact | null>(null);

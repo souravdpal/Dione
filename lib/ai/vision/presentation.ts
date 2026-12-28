@@ -1,4 +1,4 @@
-export type GalleryLayout = "auto" | "hero" | "row" | "grid" | "carousel" | "masonry";
+export type GalleryLayout = "auto" | "hero" | "row" | "grid" | "carousel" | "masonry" | "compare";
 export type GalleryRatio = "auto" | "16:9" | "16:10" | "4:3" | "1:1" | "3:4" | "4:5" | "9:16";
 export type GallerySize = "compact" | "medium" | "large";
 export type GalleryCaptions = "below" | "overlay" | "none";
@@ -13,7 +13,8 @@ export interface GalleryPresentation {
   title?: string;
 }
 
-const VALID_LAYOUTS = new Set<GalleryLayout>(["auto", "hero", "row", "grid", "carousel", "masonry"]);
+const VALID_LAYOUTS = new Set<GalleryLayout>(["auto", "hero", "row", "grid", "carousel", "masonry", "compare"]);
+const COMPARE_RE = /\b(?:compare|comparison|vs\.?|versus|side[- ]by[- ]side|difference between|before and after)\b/i;
 const VALID_RATIOS = new Set<GalleryRatio>(["auto", "16:9", "16:10", "4:3", "1:1", "3:4", "4:5", "9:16"]);
 const VALID_SIZES = new Set<GallerySize>(["compact", "medium", "large"]);
 const VALID_CAPTIONS = new Set<GalleryCaptions>(["below", "overlay", "none"]);
@@ -160,7 +161,9 @@ export function resolveGalleryPresentation(
   const explicitLayout = explicit?.layout && explicit.layout !== "auto" ? explicit.layout : "auto";
   let layout: GalleryLayout = explicitLayout;
   if (layout === "auto") {
-    if (count === 1 || ((wantsWallpaper || wantsPhone) && !wantsMultiple)) {
+    if (count >= 2 && COMPARE_RE.test(ctxText)) {
+      layout = "compare";
+    } else if (count === 1 || ((wantsWallpaper || wantsPhone) && !wantsMultiple)) {
       layout = "hero";
     } else if (count === 2) {
       layout = "row";
@@ -175,7 +178,7 @@ export function resolveGalleryPresentation(
 
   const columns: 1 | 2 | 3 | 4 =
     explicit?.columns ??
-    (layout === "hero" ? 1 : layout === "row" || count === 2 || count === 4 ? 2 : 3);
+    (layout === "hero" ? 1 : layout === "compare" ? (count >= 3 ? 3 : 2) : layout === "row" || count === 2 || count === 4 ? 2 : 3);
 
   const ratio: GalleryRatio =
     explicit?.ratio && explicit.ratio !== "auto"
@@ -208,7 +211,9 @@ export function resolveGalleryPresentation(
     explicit?.limit ??
     ((wantsWallpaper || wantsPhone) && layout === "hero"
       ? 1
-      : undefined);
+      : layout === "compare"
+        ? Math.min(3, Math.max(2, count))
+        : undefined);
 
   return {
     layout,
@@ -240,6 +245,9 @@ export function inferGalleryPresentation(
   const wantsPortrait = /\b(?:portrait|outfit|dress|fashion|look|red carpet|headshot|selfie)\b/i.test(ctxText);
   const wantsSquare = /\b(?:square|avatar|icon|logo|profile\s*pic|pfp|dp|album|cover)\b/i.test(ctxText);
 
+  if (COMPARE_RE.test(ctxText)) {
+    return { layout: "compare", size: "large", captions: "below" };
+  }
   if (wantsPhone && !wantsMultiple) {
     return { layout: "hero", ratio: "9:16", size: "compact", captions: "overlay" };
   }

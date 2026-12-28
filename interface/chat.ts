@@ -283,12 +283,21 @@ export interface ChatSearchResults {
   results: ChatSearchResult[];
 }
 
+export type ChatWorkspaceTab = "files" | "changes" | "terminal" | "preview" | "problems" | "system";
+
+export interface ChatUiControl {
+  action: "gallery_layout" | "gallery_more" | "gallery_fresh" | "open_workspace" | "close_workspace";
+  layout?: "hero" | "row" | "grid" | "carousel" | "masonry" | "compare";
+  tab?: ChatWorkspaceTab;
+}
+
 export type ChatStreamEvent =
   | { type: "task_state"; status: "running" | "working" | "completed" | "interrupted"; detail?: string }
   | { type: "status"; message: string }
   | { type: "assistant_progress"; message: string }
   | { type: "tool_start"; id: string; tool: string; label: string }
   | { type: "tool_result"; id: string; tool: string; label: string; status: "complete" | "error"; search?: ChatSearchResults }
+  | ({ type: "ui_control" } & ChatUiControl)
   | { type: "vision_action"; action: "open" | "save" | "reject"; searchId: string; resultId: string; index: number; title?: string }
   | { type: "permission_request"; id: string; title: string; action: string; commandOrPath: string; risk: "low" | "medium" | "high"; scope: "once" | "session"; details?: ChatActionDetails }
   | { type: "skill_artifact"; artifact: SkillGuiArtifact }

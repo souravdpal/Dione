@@ -5,17 +5,27 @@ import {
   Bookmark,
   ChevronLeft,
   ChevronRight,
+  Columns2,
   ExternalLink,
+  GalleryHorizontal,
   Image as ImageIcon,
+  LayoutDashboard,
+  LayoutGrid,
   Loader2,
+  RefreshCw,
+  Rows2,
+  Square,
   ThumbsDown,
+  type LucideIcon,
 } from "lucide-react";
 import type { ChatSearchResult, ChatSearchResults } from "@/interface/chat";
 import {
   ratioToCssClass,
   resolveGalleryPresentation,
+  type GalleryLayout,
   type GalleryPresentation,
 } from "@/lib/ai/vision/presentation";
+import { GALLERY_CONTROL_EVENT, type GalleryControlDetail } from "@/lib/ai/ui-control";
 import { ProtectedImage } from "./ProtectedImage";
 import { VisionLightbox } from "./VisionLightbox";
 
@@ -76,6 +86,15 @@ function domainOf(url?: string) {
     return "";
   }
 }
+
+const LAYOUT_OPTIONS: Array<{ id: Exclude<GalleryLayout, "auto">; label: string; icon: LucideIcon }> = [
+  { id: "hero", label: "Hero", icon: Square },
+  { id: "row", label: "Row", icon: Rows2 },
+  { id: "grid", label: "Grid", icon: LayoutGrid },
+  { id: "masonry", label: "Masonry", icon: LayoutDashboard },
+  { id: "carousel", label: "Carousel", icon: GalleryHorizontal },
+  { id: "compare", label: "Compare", icon: Columns2 },
+];
 
 function SourceBadge({ item, large = false }: { item: ChatSearchResult; large?: boolean }) {
   const domain = domainOf(item.url) || domainOf(item.imageUrl);
@@ -148,6 +167,7 @@ export function VisionGallery({
   });
   const [loadingMore, setLoadingMore] = useState(false);
   const [heroIndex, setHeroIndex] = useState(0);
+  const [layoutOverride, setLayoutOverride] = useState<Exclude<GalleryLayout, "auto"> | null>(null);
 
   const sentinelRef = useRef<HTMLDivElement>(null);
   const carouselRef = useRef<HTMLDivElement>(null);
@@ -195,8 +215,9 @@ export function VisionGallery({
   const canRevealLocal = effectiveVisibleCount < visibleList.length;
   const canLoadMore = canRevealLocal || (hasMore && Boolean(activeSearchId));
 
-  const effectivePresentation =
-    renderedItems.length === 1 && (!presentation?.layout || presentation.layout === "auto")
+  const effectivePresentation = layoutOverride
+    ? { ...presentation, layout: layoutOverride, columns: undefined }
+    : renderedItems.length === 1 && (!presentation?.layout || presentation.layout === "auto")
       ? { ...presentation, layout: "hero" as const, columns: 1 as const, size: presentation?.size ?? ("large" as const) }
       : presentation;
   const resolved = resolveGalleryPresentation(effectivePresentation, renderedItems);
@@ -282,6 +303,12 @@ export function VisionGallery({
       return;
     }
     if (!hasMore || !activeSearchId) return;
+    await fetchNextPage(false);
+  };
+
+  /** Fetches the next unseen page; `replace` swaps the shown set for fresh results instead of appending. */
+  const fetchNextPage = async (replace: boolean) => {
+    if (loadingMore || !activeSearchId) return;
 
     setLoadingMore(true);
     setState((prev) => ({ ...(prev.key === searchKey ? prev : current), loadError: "" }));
@@ -317,6 +344,16 @@ export function VisionGallery({
           if (i.perceptualHash) seenHashes.push(i.perceptualHash);
           return true;
         });
+        if (replace) {
+          return {
+            ...base,
+            activeSearchId: payload.searchId || base.activeSearchId,
+            hasMore: nextBatch.length > 0 ? Boolean(payload.hasMore) : false,
+            items: uniqueNew.length ? uniqueNew : base.items,
+            visibleCount: uniqueNew.length ? Math.max(1, Math.min(uniqueNew.length, Math.max(base.visibleCount, renderedItems.length))) : base.visibleCount,
+            loadError: uniqueNew.length ? "" : "No fresh images left for this search.",
+          };
+        }
         return {
           ...base,
           activeSearchId: payload.searchId || base.activeSearchId,
@@ -350,6 +387,36 @@ export function VisionGallery({
     observer.observe(node);
     return () => observer.disconnect();
   });
+
+  const chooseLayout = (layout: Exclude<GalleryLayout, "auto">) => {
+    setLayoutOverride(layout);
+    setHeroIndex(0);
+    if (layout !== "hero" && layout !== "compare" && visibleCount < Math.min(6, visibleList.length)) {
+      setState((prev) => ({ ...(prev.key === searchKey ? prev : current), visibleCount: Math.min(8, visibleList.length) }));
+    }
+  };
+
+  const controlRef = useRef<{ layout: typeof chooseLayout; more: () => void; fresh: () => void; ids: Array<string | undefined> } | null>(null);
+  useEffect(() => {
+    controlRef.current = {
+      layout: chooseLayout,
+      more: () => void handleLoadMore(),
+      fresh: () => void fetchNextPage(true),
+      ids: [activeSearchId, search.searchId],
+    };
+  });
+  useEffect(() => {
+    const onControl = (event: Event) => {
+      const detail = (event as CustomEvent<GalleryControlDetail>).detail;
+      const control = controlRef.current;
+      if (!detail || !control || !detail.searchId || !control.ids.includes(detail.searchId)) return;
+      if (detail.action === "layout" && detail.layout) control.layout(detail.layout);
+      else if (detail.action === "more") control.more();
+      else if (detail.action === "fresh") control.fresh();
+    };
+    window.addEventListener(GALLERY_CONTROL_EVENT, onControl);
+    return () => window.removeEventListener(GALLERY_CONTROL_EVENT, onControl);
+  }, []);
 
   const scrollCarousel = (dir: -1 | 1) => {
     const el = carouselRef.current;
@@ -473,12 +540,48 @@ export function VisionGallery({
     : undefined;
 
   return (
-    <section aria-label={`Images for ${search.query}`} className={`w-full ${widthClass}`}>
-      {resolved.title && (
-        <p className="mb-2 text-[12px] font-medium tracking-wide text-zinc-500 dark:text-zinc-400">
-          {resolved.title}
-        </p>
-      )}
+    <section aria-label={`Images for ${search.query}`} className={`group/gallery w-full ${widthClass}`}>
+      <div className="mb-2 flex min-h-7 items-center gap-2">
+        {resolved.title && (
+          <p className="min-w-0 truncate text-[12px] font-medium tracking-wide text-zinc-500 dark:text-zinc-400">
+            {resolved.title}
+          </p>
+        )}
+        <div
+          role="toolbar"
+          aria-label="Gallery layout"
+          className="ml-auto flex items-center gap-0.5 rounded-full border border-zinc-200/80 bg-white/70 p-0.5 opacity-70 backdrop-blur transition-opacity hover:opacity-100 focus-within:opacity-100 group-hover/gallery:opacity-100 dark:border-white/10 dark:bg-white/[0.03]"
+        >
+          {LAYOUT_OPTIONS.filter((option) => option.id !== "compare" || visibleList.length >= 2).map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => chooseLayout(id)}
+              title={`${label} layout`}
+              aria-label={`${label} layout`}
+              aria-pressed={resolved.layout === id}
+              className={`rounded-full p-1.5 transition ${resolved.layout === id ? "bg-zinc-900 text-white dark:bg-white/15 dark:text-white" : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"}`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+            </button>
+          ))}
+          {activeSearchId && (
+            <>
+              <span aria-hidden className="mx-0.5 h-4 w-px bg-zinc-200 dark:bg-white/10" />
+              <button
+                type="button"
+                onClick={() => void fetchNextPage(true)}
+                disabled={loadingMore || !hasMore}
+                title={hasMore ? "Show a fresh set of images" : "No fresh images left for this search"}
+                className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-zinc-600 transition hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-300 dark:hover:bg-white/[0.06]"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loadingMore ? "animate-spin" : ""}`} />
+                <span className="hidden sm:inline">Fresh</span>
+              </button>
+            </>
+          )}
+        </div>
+      </div>
 
       {resolved.layout === "hero" ? (() => {
         const heroPool = renderedItems;
@@ -636,7 +739,50 @@ export function VisionGallery({
             </>
           )}
         </div>
-      ) : resolved.layout === "masonry" ? (
+      ) : resolved.layout === "compare" ? (() => {
+        const compared = visibleList.slice(0, Math.min(3, Math.max(2, resolved.columns)));
+        return (
+          <div className="flex items-stretch gap-2">
+            {compared.map((item, index) => {
+              const caption = cleanCaption(item.title);
+              const size = item.width && item.height ? `${item.width} × ${item.height}` : "";
+              return (
+                <div key={`${item.id ?? item.url}-compare-${index}`} className="contents">
+                  {index > 0 && (
+                    <div aria-hidden className="flex shrink-0 items-center">
+                      <span className="rounded-full border border-zinc-200 bg-white px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-zinc-500 dark:border-white/10 dark:bg-white/[0.04] dark:text-zinc-400">vs</span>
+                    </div>
+                  )}
+                  <figure className="group flex min-w-0 flex-1 flex-col">
+                    <div className={`relative w-full overflow-hidden rounded-2xl bg-zinc-100 ring-1 ring-black/5 dark:bg-zinc-900 dark:ring-white/10 ${aspectClass}`}>
+                      <ProtectedImage
+                        src={item.thumbnailUrl || item.imageUrl}
+                        fallbackSrc={item.imageUrl}
+                        referer={item.url}
+                        alt={item.title}
+                        recoveryQuery={search.query}
+                        loading="eager"
+                        className="h-full w-full object-cover object-top transition-transform duration-500 group-hover:scale-[1.03]"
+                        fallbackClassName="h-full min-h-40 w-full"
+                        onImageClick={() => handleOpen(index)}
+                      />
+                      <span className="absolute left-2 top-2 z-[2] grid h-6 w-6 place-items-center rounded-full bg-black/60 text-[11px] font-bold text-white ring-1 ring-white/20 backdrop-blur">
+                        {String.fromCharCode(65 + index)}
+                      </span>
+                    </div>
+                    <figcaption className="mt-1.5 space-y-0.5 px-0.5">
+                      <p className="truncate text-[12px] font-medium text-zinc-700 dark:text-zinc-200">{caption || domainOf(item.url)}</p>
+                      <p className="truncate text-[10.5px] text-zinc-500">
+                        {[domainOf(item.url), size].filter(Boolean).join(" · ")}
+                      </p>
+                    </figcaption>
+                  </figure>
+                </div>
+              );
+            })}
+          </div>
+        );
+      })() : resolved.layout === "masonry" ? (
         <div className="gap-2.5 space-y-2.5" style={{ columnCount: resolved.columns }}>
           {renderedItems.map((item, index) =>
             renderCard(item, index, "mb-2.5 inline-block w-full break-inside-avoid", true),

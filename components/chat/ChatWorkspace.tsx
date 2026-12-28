@@ -21,7 +21,8 @@ import {
   Sun,
 } from "lucide-react";
 import type { AuthResponse, AuthUser } from "@/interface";
-import type { UploadedChatFile } from "@/interface/chat";
+import type { ChatWorkspaceTab, UploadedChatFile } from "@/interface/chat";
+import { GALLERY_CONTROL_EVENT, type GalleryControlDetail } from "@/lib/ai/ui-control";
 import { ai } from "./ai";
 import { ChatInput, type ComposerCommand } from "./ChatInput";
 import { ChatSidebar } from "./ChatSidebar";
@@ -212,6 +213,8 @@ export function ChatWorkspace() {
   const [activeSessionId, setActiveSessionId] = useState<string>("session-default");
   const activeSessionIdRef = useRef(activeSessionId);
   useEffect(() => { activeSessionIdRef.current = activeSessionId; }, [activeSessionId]);
+  const sessionsRef = useRef(sessions);
+  useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
   const [pinnedMedia, setPinnedMedia] = useState<{ artifact: SkillGuiArtifact; sessionId: string } | null>(null);
   useEffect(() => {
     const onMedia = (ev: Event) => {
@@ -236,6 +239,7 @@ export function ChatWorkspace() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [settings, setSettings] = useState<ChatSettings>(DEFAULT_CHAT_SETTINGS);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [workspaceTabRequest, setWorkspaceTabRequest] = useState<{ tab: ChatWorkspaceTab; nonce: number } | null>(null);
   const [downloadsOpen, setDownloadsOpen] = useState(false);
   const [workspaceCount, setWorkspaceCount] = useState(0);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -681,6 +685,26 @@ export function ChatWorkspace() {
           skillArtifacts: [...(message.skillArtifacts ?? []), { kind: "permission_request", permissionId: event.id, label: event.title, action: event.action, commandOrPath: event.commandOrPath, risk: event.risk, scope: event.scope, ...(event.details ? { actionDetails: event.details } : {}) }],
         }),
       }));
+      return;
+    }
+    if (event.type === "ui_control") {
+      if (event.action === "open_workspace") {
+        setWorkspaceOpen(true);
+        setWorkspaceTabRequest((prev) => ({ tab: event.tab ?? "files", nonce: (prev?.nonce ?? 0) + 1 }));
+      } else if (event.action === "close_workspace") {
+        setWorkspaceOpen(false);
+      } else {
+        const action: GalleryControlDetail["action"] = event.action === "gallery_layout" ? "layout" : event.action === "gallery_more" ? "more" : "fresh";
+        // Let the tool result that attached the gallery commit before looking up its search id.
+        window.setTimeout(() => {
+          const session = sessionsRef.current.find((item) => item.id === sessionId);
+          const searchId = session?.messages.flatMap((message) => message.searches ?? [])
+            .filter((search) => search.kind === "images" && search.searchId)
+            .at(-1)?.searchId;
+          if (!searchId) return;
+          window.dispatchEvent(new CustomEvent<GalleryControlDetail>(GALLERY_CONTROL_EVENT, { detail: { searchId, action, layout: event.layout } }));
+        }, 60);
+      }
       return;
     }
     if (event.type === "vision_action") {
@@ -1616,7 +1640,7 @@ export function ChatWorkspace() {
         {!isChessRoom && <div className="z-20 shrink-0">{chatComposer}</div>}
       </div>
 
-      <WorkspacePanel open={workspaceOpen} onClose={() => setWorkspaceOpen(false)} conversationId={activeSession.id} networkPolicy={settings.sandboxNetworkPolicy} onCount={setWorkspaceCount} />
+      <WorkspacePanel open={workspaceOpen} tabRequest={workspaceTabRequest} onClose={() => setWorkspaceOpen(false)} conversationId={activeSession.id} networkPolicy={settings.sandboxNetworkPolicy} onCount={setWorkspaceCount} />
       <DownloadsLibraryModal open={downloadsOpen} onClose={() => setDownloadsOpen(false)} onReopen={() => setDownloadsOpen(true)} />
 
       <SearchPanel open={searchOpen} initialQuery={input} onClose={() => setSearchOpen(false)} />

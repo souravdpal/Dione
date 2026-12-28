@@ -24,6 +24,7 @@ import {
 } from "./memory";
 import { getModeSkills, getSkillRegistry, loadModeSkill, runSkillFunction } from "./skills";
 import { AUTO_PLAN, decideTurnCapabilities, routerIsConfident } from "./decision";
+import { UI_CONTROL_TOOL, parseUiControl } from "./ui-control";
 import { requestPermission } from "./permissions";
 import { groundImageQuery, requestedImageCount, searchForUser, searchWebWithImages, type SearchKind, type SearchResponse } from "./search";
 import { imageSearchAnchor } from "./image-relevance";
@@ -329,6 +330,7 @@ function labelTool(toolName: string, args: Record<string, unknown>, skillTarget?
     return `Using ${skillTarget.skillName} · ${functionName}`;
   }
   if (toolName === "web_search") return args.kind === "images" ? "Finding images that match" : "Pulling together current sources";
+  if (toolName === "ui_control") return args.action === "open_workspace" ? `Opening the workspace${args.tab ? ` · ${String(args.tab)}` : ""}` : args.action === "gallery_layout" ? `Switching the gallery to ${String(args.layout || "a new layout")}` : "Updating the gallery";
   if (toolName === "run_skill") return `Using ${String(args.skill_id || "skill")} · ${String(args.function_name || "function")}`;
   if (toolName === "get_skills") return args.skill_name ? `Opening the ${String(args.skill_name)} skill` : "Checking available skills";
   if (toolName === "search_past_conversations") return "Looking through this mode's conversations";
@@ -1366,6 +1368,7 @@ export async function generateAIResponse(input: {
   let imageSearchOutcome: "none" | "found" | "empty" | "failed" = "none";
   let imageSearchSubject = "";
   let imagesDeliveredByTool = false;
+  let requestedGalleryLayout = "";
   let visionActionContext = "";
   const emittedSearchIds: string[] = [];
   const previousVisionSession = getLatestVisionSearchSession(userId, conversationId);
@@ -1594,8 +1597,8 @@ export async function generateAIResponse(input: {
     "Local video startup is asynchronous: player.play_video returns state=preparing as soon as the in-chat player opens, while yt-dlp resolves the stream in the background. Say it is preparing, without promising the source will work or implying playback has started. The player reports success or the exact failure when stream preparation completes.",
     "You can make multiple tool calls across rounds. Read each tool result, then decide whether another tool is needed before answering. Never expose hidden chain-of-thought; brief user-visible action updates are handled separately.",
     `In every chat mode, keep image search in service of the conversation: write a natural reply first and add visuals only when useful or requested.${hasNewUploads ? " The user attached files to this message: answer about them and do not search for images unless the user explicitly asks for more pictures." : ""} ${automaticImageGalleryShown ? `A gallery is already attached in chat; continue your normal reply about ${automaticImageSubject || imageSearchSubject} without searching again, and never ask if the user wants to see them.` : "If you choose to add images, call the image-search tool; once it returns results, talk naturally as if the photos are right there—never announce the search or ask 'Would you like to see them?'. If the image search fails or returns nothing, say so plainly and never claim images are shown."} For casual conversation, choose a small two-image square medium presentation with <hina-gallery layout='row' ratio='1:1' size='medium' limit='2' captions='below' />. Use a different layout or larger set only when the user asks for browsing, comparison, wallpapers, or another specific visual format. The tag is a presentation choice; never create HTML/JSX cards or raw image markup for Dione Vision results.`,
-    "Gallery controls: use layout (hero, row, grid, carousel, masonry), size (compact, medium, large), ratio (16:9, 16:10, 4:3, 1:1, 3:4, 4:5, 9:16), or shape (landscape, wide, square, portrait, tall), columns (1-4), limit (1-24), captions (below, overlay, none), and optional title. Example: <hina-gallery layout='grid' shape='portrait' size='large' columns='3' limit='9' captions='below' title='Portraits' />. Explicit tag settings are authoritative: do not replace them based on prose, subject, orientation, or result count.",
-    "Gallery tag controls: a self-closing <hina-gallery> tag directly sets layout (hero, row, grid, carousel, masonry), size (compact, medium, large), ratio (16:9, 16:10, 4:3, 1:1, 3:4, 4:5, 9:16) or shape (landscape, wide, square, portrait, tall), columns (1-4), limit (1-24), captions (below, overlay, none), and optional title. Example: <hina-gallery layout='grid' shape='portrait' size='large' columns='3' limit='9' captions='below' title='Portraits' />. Explicit tag settings must be rendered as written; never replace them using subject or prose heuristics.",
+    "Gallery controls: use layout (hero, row, grid, carousel, masonry, compare — compare puts 2-3 images side by side with labels), size (compact, medium, large), ratio (16:9, 16:10, 4:3, 1:1, 3:4, 4:5, 9:16), or shape (landscape, wide, square, portrait, tall), columns (1-4), limit (1-24), captions (below, overlay, none), and optional title. Example: <hina-gallery layout='grid' shape='portrait' size='large' columns='3' limit='9' captions='below' title='Portraits' />. Explicit tag settings are authoritative: do not replace them based on prose, subject, orientation, or result count.",
+    "Gallery tag controls: a self-closing <hina-gallery> tag directly sets layout (hero, row, grid, carousel, masonry, compare), size (compact, medium, large), ratio (16:9, 16:10, 4:3, 1:1, 3:4, 4:5, 9:16) or shape (landscape, wide, square, portrait, tall), columns (1-4), limit (1-24), captions (below, overlay, none), and optional title. Example: <hina-gallery layout='grid' shape='portrait' size='large' columns='3' limit='9' captions='below' title='Portraits' />. Explicit tag settings must be rendered as written; never replace them using subject or prose heuristics.",
     mode === "coding" || mode === "agentic" || mode === "live" ? "Subagents: for multi-part research, comparisons, or code investigations with independent parts, call delegate_subagents once with 2-4 focused tasks (add a critic or verifier when correctness matters). Skip it for simple questions, casual chat, and single lookups. You still write the final answer and make any edits yourself." : "",
     "If web_search returns an error, explain the actual error briefly and do not invent a technical explanation or tell the user to search manually unless they ask for alternatives.",
     mode === "rp" ? "Do not interrupt a roleplay scene with general web research unless the user asks. The image-gallery rule still applies when the user pauses the scene to talk about a real person or visual subject." : "Use web_search when current information, verification, or sources would help. Answer with the actual facts, figures, and dates from the results, not a description of what you searched. Link each source as [Title](exact_url), copying the URL exactly as a tool returned it; never link a URL that no tool returned. When snippets are too thin to answer, call fetch_site on the best result instead of guessing.",
@@ -1660,6 +1663,7 @@ export async function generateAIResponse(input: {
   const ytVideoTool = skillToolName("music-videos", "search_youtube_videos");
   const tools = [
     ...SHARED_TOOLS,
+    ...(mode !== "chess" ? [UI_CONTROL_TOOL] : []),
     CROSS_MODE_TOOL,
     ...(mode !== "rp" ? [RECALL_ALL_MODES_TOOL] : []),
     ...(skillDispatcher && skillTools.length === 0 ? [skillDispatcher] : []),
@@ -1860,6 +1864,14 @@ export async function generateAIResponse(input: {
               })
           : allowed && toolCall.function.name === "delegate_subagents"
           ? await runDelegation(toolCall, args)
+          : allowed && toolCall.function.name === "ui_control"
+          ? (() => {
+            const control = parseUiControl(args);
+            if (typeof control === "string") return JSON.stringify({ ok: false, error: control });
+            input.onEvent?.({ type: "ui_control", ...control });
+            if (control.action === "gallery_layout" && control.layout) requestedGalleryLayout = control.layout;
+            return JSON.stringify({ ok: true, applied: control, note: "The interface changed; mention it briefly only if useful." });
+          })()
           : allowed
           ? await runModelTool(userId, conversationId, mode, toolCall, input.query, emitEvent, setting.playerStoragePath ?? "", sessionFileReferences, skillTarget, {
               history: promptHistory,
@@ -2049,6 +2061,15 @@ export async function generateAIResponse(input: {
     const hasAttachedGallery = automaticImageGalleryShown || emittedSearchIds.length > 0;
     if (/<(?:a|img)\b/i.test(finalText) || (hasAttachedGallery && /!\[[^\]]*\]\(/.test(finalText))) {
       finalText = stripInlineImageMarkup(finalText, hasAttachedGallery);
+    }
+    if (requestedGalleryLayout && hasAttachedGallery) {
+      // The saved gallery tag keeps a ui_control layout switch after a refresh.
+      const directive = /<(?:hina|dione|vina)-gallery\b[^>]*\/?>/i;
+      finalText = directive.test(finalText)
+        ? finalText.replace(directive, (tag) => /\blayout\s*=/.test(tag)
+          ? tag.replace(/\blayout\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>/]+)/i, `layout='${requestedGalleryLayout}'`)
+          : tag.replace(/^<([\w-]+)/, `<$1 layout='${requestedGalleryLayout}'`))
+        : `${finalText.trimEnd()}\n\n<hina-gallery layout='${requestedGalleryLayout}' />`;
     }
     const imageReport = imageSearchReport();
     if (imageReport && !imageReport.shown && claimsImagesShown(finalText)) {
