@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 "use client";
 
 import React from "react";
@@ -35,7 +36,8 @@ function timeGreeting(): string {
 
 export function EmptyState({ activeMode, onSelectMode }: EmptyStateProps) {
   const currentMode = CHAT_MODES.find((m) => m.id === activeMode) ?? CHAT_MODES[0];
-  const greeting = timeGreeting();
+  const [greeting, setGreeting] = useState("Hey");
+  useEffect(() => { setGreeting(timeGreeting()); }, []);
 
   return (
     <div className="response-stream-enter mx-auto flex max-w-2xl flex-col items-center justify-center py-8 sm:py-14 text-center">
