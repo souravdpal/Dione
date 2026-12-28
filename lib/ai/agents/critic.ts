@@ -11,7 +11,8 @@ export type CriticIssueKind =
   | "category_mixing"
   | "chart"
   | "formatting"
-  | "code_check";
+  | "code_check"
+  | "unbacked_visual";
 
 export interface CriticIssue {
   kind: CriticIssueKind;
@@ -161,6 +162,43 @@ export interface ReplyReviewInput {
   charts: ChartEvidence[];
   evidenceText: string;
   codeCheck?: CodeCheckResult;
+  /** Present when the turn tried to find images; `shown` is true only if a gallery with results was attached. */
+  imageSearch?: { shown: boolean; subject: string };
+}
+
+// --- Image claims --------------------------------------------------------
+
+const GALLERY_OPEN_RE = /<(?:hina|dione|vina)-gallery\b/i;
+const IMAGE_NOUN_RE = /\b(?:pics?|pictures?|photos?|photographs?|images?|shots?|snaps?|visuals?|gallery|galleries|portraits?|wallpapers?|selfies?|(?:iconic|best|favou?rite|signature|classic|her|his|their|some|these|those) looks)\b/i;
+const IMAGE_PRESENT_RE = /\b(?:here(?:'s|’s| is| are)|i(?:'ve|’ve| have)?\s+(?:just\s+|also\s+)?(?:pulled|found|gathered|grabbed|rounded|put|attached|shared|brought|collected|picked|got|added|included)|(?:pulled|rounded) up|take a look|check (?:out|these|them)|feast your eyes|as you can see|showing|enjoy|above|below|these (?:pics?|pictures?|photos?|images?|shots?|looks))\b/i;
+const IMAGE_NEGATION_RE = /\b(?:couldn't|couldn’t|could not|can't|can’t|cannot|unable|failed|fails|didn't|didn’t|did not|wasn't|wasn’t|was not|isn't|isn’t|no (?:images?|photos?|pictures?|pics?|results?|gallery)|nothing came back|not (?:able|available|attached))\b/i;
+const SENTENCE_SPLIT_RE = /(?<=[.!?…])\s+/;
+
+function claimsImagesInSentence(sentence: string) {
+  return IMAGE_NOUN_RE.test(sentence) && IMAGE_PRESENT_RE.test(sentence) && !IMAGE_NEGATION_RE.test(sentence);
+}
+
+/** True when prose (outside code) says images are shown, attached, or above/below. */
+export function claimsImagesShown(text: string): boolean {
+  const prose = text.replace(/```[\s\S]*?```/g, " ");
+  if (GALLERY_OPEN_RE.test(prose)) return true;
+  return prose.split(/\n+/).some((line) => line.split(SENTENCE_SPLIT_RE).some(claimsImagesInSentence));
+}
+
+/**
+ * Deterministic last resort when no images were shown but the reply still says
+ * otherwise: drop the claiming sentences and say plainly that the search failed.
+ */
+export function replaceImageClaims(text: string, subject: string): string {
+  const notice = `I couldn't show images of ${subject || "that"} this time — the image search didn't return anything I could display. Try again in a moment.`;
+  const kept = text
+    .replace(GALLERY_TAG_RE, "")
+    .split("\n")
+    .map((line) => line.split(SENTENCE_SPLIT_RE).filter((sentence) => !claimsImagesInSentence(sentence)).join(" "))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return kept.length >= 80 ? `${notice}\n\n${kept}` : notice;
 }
 
 export function findReplyIssues(input: ReplyReviewInput): CriticIssue[] {
@@ -184,6 +222,9 @@ export function findReplyIssues(input: ReplyReviewInput): CriticIssue[] {
   }
   if (input.codeCheck && !input.codeCheck.ok && !input.codeCheck.skipped) {
     issues.push({ kind: "code_check", detail: `The workspace check failed after this turn's edits:\n${input.codeCheck.output.slice(0, 3000)}` });
+  }
+  if (input.imageSearch && !input.imageSearch.shown && claimsImagesShown(input.reply)) {
+    issues.push({ kind: "unbacked_visual", detail: `Every image search for "${input.imageSearch.subject}" failed or returned nothing, so no images are shown in chat. Do not say you pulled up, found, attached, or are showing images, and do not describe a gallery. Say plainly that the image search did not work this time, then help in text if you can.` });
   }
   if ((input.reply.match(/^\s*```/gm) ?? []).length % 2 === 1) {
     issues.push({ kind: "formatting", detail: "A code block is not closed." });

@@ -10,9 +10,15 @@ import type {
   VisionSearchSession,
 } from "./types";
 
+// Bump whenever ensureVisionSchema changes. Next dev keeps the connection in
+// globalThis across module reloads, so a reloaded module compares versions and
+// migrates the already-open connection instead of waiting for a restart.
+const VISION_SCHEMA_VERSION = 2;
+
 const globalVisionDb = globalThis as typeof globalThis & {
   hinaVisionDb?: Database.Database;
   hinaVisionDbPath?: string;
+  hinaVisionDbSchema?: number;
 };
 
 function resolvedDbPath() {
@@ -28,89 +34,97 @@ function db() {
     const database = new Database(targetPath);
     database.pragma("journal_mode = WAL");
     database.pragma("busy_timeout = 5000");
-    database.exec(`
-      CREATE TABLE IF NOT EXISTS vision_search_sessions (
-        id TEXT PRIMARY KEY,
-        user_id INTEGER NOT NULL,
-        conversation_id TEXT NOT NULL,
-        message_id INTEGER,
-        query TEXT NOT NULL,
-        spec_json TEXT NOT NULL,
-        results_json TEXT NOT NULL,
-        page INTEGER NOT NULL DEFAULT 1,
-        has_more INTEGER NOT NULL DEFAULT 0,
-        provider TEXT NOT NULL DEFAULT 'Dione Vision',
-        diagnostics_json TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now'))
-      );
-      CREATE INDEX IF NOT EXISTS vision_search_session_idx
-        ON vision_search_sessions(user_id, conversation_id, created_at DESC);
-
-      CREATE TABLE IF NOT EXISTS vision_image_feedback (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id INTEGER NOT NULL,
-        conversation_id TEXT NOT NULL,
-        search_id TEXT NOT NULL,
-        result_id TEXT NOT NULL,
-        action TEXT NOT NULL,
-        category TEXT NOT NULL DEFAULT '',
-        styles_json TEXT NOT NULL DEFAULT '[]',
-        domain TEXT NOT NULL DEFAULT '',
-        perceptual_hash TEXT NOT NULL DEFAULT '',
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        UNIQUE(user_id, search_id, result_id, action)
-      );
-      CREATE INDEX IF NOT EXISTS vision_feedback_user_idx
-        ON vision_image_feedback(user_id, created_at DESC);
-
-      CREATE TABLE IF NOT EXISTS vision_saved_images (
-        user_id INTEGER NOT NULL,
-        result_id TEXT NOT NULL,
-        search_id TEXT,
-        conversation_id TEXT,
-        result_json TEXT NOT NULL,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        PRIMARY KEY (user_id, result_id)
-      );
-      CREATE INDEX IF NOT EXISTS vision_saved_user_idx
-        ON vision_saved_images(user_id, created_at DESC);
-
-      CREATE TABLE IF NOT EXISTS vision_query_cache (
-        cache_key TEXT PRIMARY KEY,
-        payload_json TEXT NOT NULL,
-        expires_at INTEGER NOT NULL,
-        created_at TEXT NOT NULL DEFAULT (datetime('now'))
-      );
-
-      CREATE TABLE IF NOT EXISTS vision_seen_images (
-        user_id INTEGER NOT NULL,
-        conversation_id TEXT NOT NULL,
-        url_key TEXT NOT NULL,
-        title_signature TEXT NOT NULL DEFAULT '',
-        perceptual_hash TEXT NOT NULL DEFAULT '',
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        PRIMARY KEY (user_id, conversation_id, url_key)
-      );
-      CREATE INDEX IF NOT EXISTS vision_seen_conversation_idx
-        ON vision_seen_images(user_id, conversation_id, created_at DESC);
-    `);
-
-    const sessionCols = database.prepare("PRAGMA table_info(vision_search_sessions)").all() as Array<{ name: string }>;
-    if (!sessionCols.some((c) => c.name === "page")) database.exec("ALTER TABLE vision_search_sessions ADD COLUMN page INTEGER NOT NULL DEFAULT 1");
-    if (!sessionCols.some((c) => c.name === "has_more")) database.exec("ALTER TABLE vision_search_sessions ADD COLUMN has_more INTEGER NOT NULL DEFAULT 0");
-    if (!sessionCols.some((c) => c.name === "provider")) database.exec("ALTER TABLE vision_search_sessions ADD COLUMN provider TEXT NOT NULL DEFAULT 'Dione Vision'");
-    if (!sessionCols.some((c) => c.name === "diagnostics_json")) database.exec("ALTER TABLE vision_search_sessions ADD COLUMN diagnostics_json TEXT");
-
-    const fbCols = database.prepare("PRAGMA table_info(vision_image_feedback)").all() as Array<{ name: string }>;
-    if (!fbCols.some((c) => c.name === "category")) database.exec("ALTER TABLE vision_image_feedback ADD COLUMN category TEXT NOT NULL DEFAULT ''");
-    if (!fbCols.some((c) => c.name === "styles_json")) database.exec("ALTER TABLE vision_image_feedback ADD COLUMN styles_json TEXT NOT NULL DEFAULT '[]'");
-    if (!fbCols.some((c) => c.name === "domain")) database.exec("ALTER TABLE vision_image_feedback ADD COLUMN domain TEXT NOT NULL DEFAULT ''");
-    if (!fbCols.some((c) => c.name === "perceptual_hash")) database.exec("ALTER TABLE vision_image_feedback ADD COLUMN perceptual_hash TEXT NOT NULL DEFAULT ''");
-
     globalVisionDb.hinaVisionDb = database;
     globalVisionDb.hinaVisionDbPath = targetPath;
+    globalVisionDb.hinaVisionDbSchema = undefined;
   }
-  return globalVisionDb.hinaVisionDb;
+  const database = globalVisionDb.hinaVisionDb;
+  if (globalVisionDb.hinaVisionDbSchema !== VISION_SCHEMA_VERSION) {
+    ensureVisionSchema(database);
+    globalVisionDb.hinaVisionDbSchema = VISION_SCHEMA_VERSION;
+  }
+  return database;
+}
+
+function ensureVisionSchema(database: Database.Database) {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS vision_search_sessions (
+      id TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL,
+      conversation_id TEXT NOT NULL,
+      message_id INTEGER,
+      query TEXT NOT NULL,
+      spec_json TEXT NOT NULL,
+      results_json TEXT NOT NULL,
+      page INTEGER NOT NULL DEFAULT 1,
+      has_more INTEGER NOT NULL DEFAULT 0,
+      provider TEXT NOT NULL DEFAULT 'Dione Vision',
+      diagnostics_json TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS vision_search_session_idx
+      ON vision_search_sessions(user_id, conversation_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS vision_image_feedback (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      conversation_id TEXT NOT NULL,
+      search_id TEXT NOT NULL,
+      result_id TEXT NOT NULL,
+      action TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT '',
+      styles_json TEXT NOT NULL DEFAULT '[]',
+      domain TEXT NOT NULL DEFAULT '',
+      perceptual_hash TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(user_id, search_id, result_id, action)
+    );
+    CREATE INDEX IF NOT EXISTS vision_feedback_user_idx
+      ON vision_image_feedback(user_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS vision_saved_images (
+      user_id INTEGER NOT NULL,
+      result_id TEXT NOT NULL,
+      search_id TEXT,
+      conversation_id TEXT,
+      result_json TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (user_id, result_id)
+    );
+    CREATE INDEX IF NOT EXISTS vision_saved_user_idx
+      ON vision_saved_images(user_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS vision_query_cache (
+      cache_key TEXT PRIMARY KEY,
+      payload_json TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS vision_seen_images (
+      user_id INTEGER NOT NULL,
+      conversation_id TEXT NOT NULL,
+      url_key TEXT NOT NULL,
+      title_signature TEXT NOT NULL DEFAULT '',
+      perceptual_hash TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (user_id, conversation_id, url_key)
+    );
+    CREATE INDEX IF NOT EXISTS vision_seen_conversation_idx
+      ON vision_seen_images(user_id, conversation_id, created_at DESC);
+  `);
+
+  const sessionCols = database.prepare("PRAGMA table_info(vision_search_sessions)").all() as Array<{ name: string }>;
+  if (!sessionCols.some((c) => c.name === "page")) database.exec("ALTER TABLE vision_search_sessions ADD COLUMN page INTEGER NOT NULL DEFAULT 1");
+  if (!sessionCols.some((c) => c.name === "has_more")) database.exec("ALTER TABLE vision_search_sessions ADD COLUMN has_more INTEGER NOT NULL DEFAULT 0");
+  if (!sessionCols.some((c) => c.name === "provider")) database.exec("ALTER TABLE vision_search_sessions ADD COLUMN provider TEXT NOT NULL DEFAULT 'Dione Vision'");
+  if (!sessionCols.some((c) => c.name === "diagnostics_json")) database.exec("ALTER TABLE vision_search_sessions ADD COLUMN diagnostics_json TEXT");
+
+  const fbCols = database.prepare("PRAGMA table_info(vision_image_feedback)").all() as Array<{ name: string }>;
+  if (!fbCols.some((c) => c.name === "category")) database.exec("ALTER TABLE vision_image_feedback ADD COLUMN category TEXT NOT NULL DEFAULT ''");
+  if (!fbCols.some((c) => c.name === "styles_json")) database.exec("ALTER TABLE vision_image_feedback ADD COLUMN styles_json TEXT NOT NULL DEFAULT '[]'");
+  if (!fbCols.some((c) => c.name === "domain")) database.exec("ALTER TABLE vision_image_feedback ADD COLUMN domain TEXT NOT NULL DEFAULT ''");
+  if (!fbCols.some((c) => c.name === "perceptual_hash")) database.exec("ALTER TABLE vision_image_feedback ADD COLUMN perceptual_hash TEXT NOT NULL DEFAULT ''");
 }
 
 export function resetVisionDbForTests() {
@@ -119,6 +133,7 @@ export function resetVisionDbForTests() {
   }
   globalVisionDb.hinaVisionDb = undefined;
   globalVisionDb.hinaVisionDbPath = undefined;
+  globalVisionDb.hinaVisionDbSchema = undefined;
 }
 
 type SessionRow = {
@@ -474,9 +489,16 @@ export interface VisionSeenSet {
 
 /** Images already shown in this conversation, newest first, so later searches do not repeat them. */
 export function getVisionSeenSet(userId: number, conversationId: string, limit = 800): VisionSeenSet {
-  const rows = db().prepare(`SELECT url_key, title_signature, perceptual_hash FROM vision_seen_images
-    WHERE user_id = ? AND conversation_id = ? ORDER BY created_at DESC LIMIT ?`)
-    .all(userId, conversationId, limit) as Array<{ url_key: string; title_signature: string; perceptual_hash: string }>;
+  let rows: Array<{ url_key: string; title_signature: string; perceptual_hash: string }>;
+  try {
+    rows = db().prepare(`SELECT url_key, title_signature, perceptual_hash FROM vision_seen_images
+      WHERE user_id = ? AND conversation_id = ? ORDER BY created_at DESC LIMIT ?`)
+      .all(userId, conversationId, limit) as typeof rows;
+  } catch (error) {
+    // Repeat filtering is an enhancement; never let it fail the image search.
+    console.warn("[vision] seen-image lookup failed:", error instanceof Error ? error.message : error);
+    return { urls: [], titleSignatures: [], hashes: [] };
+  }
   return {
     urls: rows.map((row) => row.url_key),
     titleSignatures: rows.map((row) => row.title_signature).filter(Boolean),
@@ -486,6 +508,14 @@ export function getVisionSeenSet(userId: number, conversationId: string, limit =
 
 export function recordVisionSeen(userId: number, conversationId: string, entries: Array<{ urlKey: string; titleSignature: string; perceptualHash?: string }>) {
   if (!entries.length) return;
+  try {
+    recordVisionSeenRows(userId, conversationId, entries);
+  } catch (error) {
+    console.warn("[vision] recording seen images failed:", error instanceof Error ? error.message : error);
+  }
+}
+
+function recordVisionSeenRows(userId: number, conversationId: string, entries: Array<{ urlKey: string; titleSignature: string; perceptualHash?: string }>) {
   const insert = db().prepare(`INSERT INTO vision_seen_images (user_id, conversation_id, url_key, title_signature, perceptual_hash)
     VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(user_id, conversation_id, url_key) DO UPDATE SET created_at = datetime('now')`);

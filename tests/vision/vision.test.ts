@@ -1,5 +1,6 @@
 import { after, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import Database from "better-sqlite3";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -28,8 +29,10 @@ import {
   clearVisionHistory,
   getLatestVisionSearchSession,
   getVisionFeedbackProfile,
+  getVisionSeenSet,
   listSavedVisionImages,
   recordVisionFeedback,
+  recordVisionSeen,
   resetVisionDbForTests,
 } from "../../lib/ai/vision/store";
 import type { ImageQuerySpec, VisionImageResult } from "../../lib/ai/vision/types";
@@ -531,5 +534,22 @@ describe("Dione Vision pipeline", () => {
       imageResultMatches("Emilia Clarke", { title: "Emilia Fox at London premiere", url: "https://example.com" }),
       false,
     );
+  });
+
+  it("11. A connection opened before the seen-images table existed is migrated in place, and a missing table never fails search", () => {
+    const stale = new Database(testDbPath);
+    stale.exec("CREATE TABLE IF NOT EXISTS vision_saved_images (user_id INTEGER NOT NULL, result_id TEXT NOT NULL, search_id TEXT, conversation_id TEXT, result_json TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (user_id, result_id))");
+    stale.prepare("INSERT INTO vision_saved_images (user_id, result_id, result_json) VALUES (?, ?, ?)").run(7, "kept", JSON.stringify(makeCandidate({ id: "kept" })));
+    const globals = globalThis as typeof globalThis & { hinaVisionDb?: Database.Database; hinaVisionDbPath?: string };
+    globals.hinaVisionDb = stale;
+    globals.hinaVisionDbPath = testDbPath;
+
+    recordVisionSeen(7, "conv-seen", [{ urlKey: "https://cdn.example.com/seen.jpg", titleSignature: "seen portrait" }]);
+    assert.deepEqual(getVisionSeenSet(7, "conv-seen").urls, ["https://cdn.example.com/seen.jpg"]);
+    assert.equal(listSavedVisionImages(7).length, 1);
+
+    stale.exec("DROP TABLE vision_seen_images");
+    assert.deepEqual(getVisionSeenSet(7, "conv-seen"), { urls: [], titleSignatures: [], hashes: [] });
+    assert.doesNotThrow(() => recordVisionSeen(7, "conv-seen", [{ urlKey: "https://cdn.example.com/other.jpg", titleSignature: "other" }]));
   });
 });

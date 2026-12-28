@@ -42,10 +42,12 @@ import {
   buildCodeCheckCommand,
   buildModelReviewMessages,
   buildRevisionRequest,
+  claimsImagesShown,
   createTurnEvidence,
   findReplyIssues,
   parseCodeCheck,
   parseModelReview,
+  replaceImageClaims,
   sanitizeReply,
   verifiedUrlSet,
   type CodeCheckResult,
@@ -1350,6 +1352,7 @@ export async function generateAIResponse(input: {
   let automaticImageGalleryShown = false;
   let imageSearchOutcome: "none" | "found" | "empty" | "failed" = "none";
   let imageSearchSubject = "";
+  let imagesDeliveredByTool = false;
   let visionActionContext = "";
   const emittedSearchIds: string[] = [];
   const previousVisionSession = getLatestVisionSearchSession(userId, conversationId);
@@ -1497,6 +1500,9 @@ export async function generateAIResponse(input: {
       input.onEvent?.({ type: "tool_result", id: imageSearchId, tool: "web_image_search", label: `Image search failed · ${error instanceof Error ? error.message.slice(0, 120) : "search unavailable"}`, status: "error" });
     }
   }
+  if ((imageSearchOutcome === "failed" || imageSearchOutcome === "empty") && !automaticImageGalleryShown && !visionActionContext) {
+    visionActionContext = `The image search for "${imageSearchSubject || input.query}" ${imageSearchOutcome === "failed" ? "failed" : "returned no usable images"}, so no gallery is attached. Do not say you pulled up, found, or are showing images. Say plainly that the images could not be loaded this time; present images only if a later image-search tool call in this turn returns results.`;
+  }
   if (input.mode === "live") {
     const liveSearchId = "automatic-live-search";
     input.onEvent?.({ type: "tool_start", id: liveSearchId, tool: "web_search", label: "Searching the web" });
@@ -1573,7 +1579,7 @@ export async function generateAIResponse(input: {
     "YouTube & video intent: Use your own judgment to call music-videos.search_youtube_videos proactively whenever real YouTube videos would help answer the user—tutorials, courses, walkthroughs, demos, talks, reviews, coding guides, comparisons, or channel recommendations—even if the user did not explicitly command a YouTube search. Never tell the user to \"search on YT\" yourself, never emit fake XML tags like <hina-track-list ... /> or <hina-video ... />, and never invent or guess video titles/topics from memory. Always call music-videos.search_youtube_videos (with sort_by='latest' when the user asks for new/latest/recent uploads) or web_search first, then base recommendations strictly on the returned results and dates. Use music-videos.search_music or search_music_videos for songs and music videos, and web.search_videos as a fallback if music-videos returns no useful results. When the user gives a YouTube URL and asks to play it, use player.play_video to open it in the local in-chat player; Play in Dione on music-videos cards uses that same local player. Never replace a failed local playback request with a YouTube iframe or pretend playback started; state the actual player error.",
     "Local video startup is asynchronous: player.play_video returns state=preparing as soon as the in-chat player opens, while yt-dlp resolves the stream in the background. Say it is preparing, without promising the source will work or implying playback has started. The player reports success or the exact failure when stream preparation completes.",
     "You can make multiple tool calls across rounds. Read each tool result, then decide whether another tool is needed before answering. Never expose hidden chain-of-thought; brief user-visible action updates are handled separately.",
-    `In every chat mode, keep image search in service of the conversation: write a natural reply first and add visuals only when useful or requested.${hasNewUploads ? " The user attached files to this message: answer about them and do not search for images unless the user explicitly asks for more pictures." : ""} ${automaticImageGalleryShown ? `A gallery is already attached in chat; continue your normal reply about ${automaticImageSubject || imageSearchSubject} without searching again, and never ask if the user wants to see them.` : "If you choose to add images, call the image-search tool and keep talking naturally as if the photos are already right there—never announce the search or ask 'Would you like to see them?'."} For casual conversation, choose a small two-image square medium presentation with <hina-gallery layout='row' ratio='1:1' size='medium' limit='2' captions='below' />. Use a different layout or larger set only when the user asks for browsing, comparison, wallpapers, or another specific visual format. The tag is a presentation choice; never create HTML/JSX cards or raw image markup for Dione Vision results.`,
+    `In every chat mode, keep image search in service of the conversation: write a natural reply first and add visuals only when useful or requested.${hasNewUploads ? " The user attached files to this message: answer about them and do not search for images unless the user explicitly asks for more pictures." : ""} ${automaticImageGalleryShown ? `A gallery is already attached in chat; continue your normal reply about ${automaticImageSubject || imageSearchSubject} without searching again, and never ask if the user wants to see them.` : "If you choose to add images, call the image-search tool; once it returns results, talk naturally as if the photos are right there—never announce the search or ask 'Would you like to see them?'. If the image search fails or returns nothing, say so plainly and never claim images are shown."} For casual conversation, choose a small two-image square medium presentation with <hina-gallery layout='row' ratio='1:1' size='medium' limit='2' captions='below' />. Use a different layout or larger set only when the user asks for browsing, comparison, wallpapers, or another specific visual format. The tag is a presentation choice; never create HTML/JSX cards or raw image markup for Dione Vision results.`,
     "Gallery controls: use layout (hero, row, grid, carousel, masonry), size (compact, medium, large), ratio (16:9, 16:10, 4:3, 1:1, 3:4, 4:5, 9:16), or shape (landscape, wide, square, portrait, tall), columns (1-4), limit (1-24), captions (below, overlay, none), and optional title. Example: <hina-gallery layout='grid' shape='portrait' size='large' columns='3' limit='9' captions='below' title='Portraits' />. Explicit tag settings are authoritative: do not replace them based on prose, subject, orientation, or result count.",
     "Gallery tag controls: a self-closing <hina-gallery> tag directly sets layout (hero, row, grid, carousel, masonry), size (compact, medium, large), ratio (16:9, 16:10, 4:3, 1:1, 3:4, 4:5, 9:16) or shape (landscape, wide, square, portrait, tall), columns (1-4), limit (1-24), captions (below, overlay, none), and optional title. Example: <hina-gallery layout='grid' shape='portrait' size='large' columns='3' limit='9' captions='below' title='Portraits' />. Explicit tag settings must be rendered as written; never replace them using subject or prose heuristics.",
     mode === "coding" || mode === "agentic" || mode === "live" ? "Subagents: for multi-part research, comparisons, or code investigations with independent parts, call delegate_subagents once with 2-4 focused tasks (add a critic or verifier when correctness matters). Skip it for simple questions, casual chat, and single lookups. You still write the final answer and make any edits yourself." : "",
@@ -1870,6 +1876,7 @@ export async function generateAIResponse(input: {
         if (imageSearchTool) {
           const returnedResults = Array.isArray(parsedResult.results) ? parsedResult.results : Array.isArray(nestedResult.results) ? nestedResult.results : [];
           imageSearchOutcome = isError ? "failed" : returnedResults.length ? "found" : "empty";
+          if (imageSearchOutcome === "found") imagesDeliveredByTool = true;
         }
         if (toolCall.function.name !== "web_search" && !prematureTaskDone) {
           input.onEvent?.({ type: "tool_result", id: toolCall.id, tool: eventTool, label: isError ? `${label} failed · ${failureReason.slice(0, 220)}` : label, status: isError ? "error" : "complete" });
@@ -1924,14 +1931,19 @@ export async function generateAIResponse(input: {
     const parsed = safeJson(raw);
     return parseCodeCheck(parsed.result && typeof parsed.result === "object" ? parsed.result as Record<string, unknown> : parsed);
   };
+  const imageSearchReport = () => imageSearchOutcome === "none" && !imagesDeliveredByTool
+    ? undefined
+    : { shown: automaticImageGalleryShown || imagesDeliveredByTool || imageSearchOutcome === "found", subject: imageSearchSubject || input.query };
   const criticSignal = (ms: number) => input.signal ? AbortSignal.any([input.signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
   const runAnswerCritic = async () => {
     const pendingChanges = mode === "coding" && canRunManageFiles ? turnEvidence.uncheckedChanges() : [];
     const checkCommand = pendingChanges.length ? buildCodeCheckCommand(pendingChanges) : null;
     const reviewWithModel = groundedTurn || turnEvidence.charts.length > 0;
-    if (!checkCommand && !reviewWithModel) return;
+    const imageReport = imageSearchReport();
+    const unbackedImageClaim = Boolean(imageReport && !imageReport.shown && claimsImagesShown(finalText));
+    if (!checkCommand && !reviewWithModel && !unbackedImageClaim) return;
     const criticId = `answer-critic-${Date.now()}`;
-    emitEvent({ type: "tool_start", id: criticId, tool: "answer_critic", label: checkCommand ? "Checking the code and the answer" : "Checking the answer against the sources" });
+    emitEvent({ type: "tool_start", id: criticId, tool: "answer_critic", label: checkCommand ? "Checking the code and the answer" : reviewWithModel ? "Checking the answer against the sources" : "Checking the answer against the tool results" });
     const evidenceText = [
       webSearchContext,
       ...messages.flatMap((message) => message.role === "tool" && typeof message.content === "string" ? [message.content.slice(0, 6000)] : []),
@@ -1945,6 +1957,7 @@ export async function generateAIResponse(input: {
       charts: turnEvidence.charts,
       evidenceText,
       codeCheck,
+      ...(imageReport ? { imageSearch: imageReport } : {}),
     });
     if (reviewWithModel && finalText.length >= 300 && !input.signal?.aborted) {
       try {
@@ -2011,6 +2024,10 @@ export async function generateAIResponse(input: {
     const hasAttachedGallery = automaticImageGalleryShown || emittedSearchIds.length > 0;
     if (/<(?:a|img)\b/i.test(finalText) || (hasAttachedGallery && /!\[[^\]]*\]\(/.test(finalText))) {
       finalText = stripInlineImageMarkup(finalText, hasAttachedGallery);
+    }
+    const imageReport = imageSearchReport();
+    if (imageReport && !imageReport.shown && claimsImagesShown(finalText)) {
+      finalText = replaceImageClaims(finalText, imageReport.subject);
     }
     if (!finalText.trim()) {
       if (emittedVisualArtifact) {
