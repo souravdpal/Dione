@@ -33,7 +33,7 @@ import { isImageFollowup, understandImageRequest } from "./vision/query_understa
 import { getLatestVisionSearchSession, linkVisionSearchToMessage, visionResultsForChat } from "./vision/store";
 import type { VisionSearchSession } from "./vision/types";
 import type { ChatGitWriteDetails, ChatSearchResults, ChatStreamEvent, SkillGuiArtifact } from "@/interface/chat";
-import { protectedPushViolation } from "@/lib/git-guard";
+import { dioneBranchName, gitSafetyViolation } from "@/lib/git-guard";
 import { unifiedDiff } from "@/lib/diff";
 import { canManageHostGithub, readGithubIdentity } from "@/lib/github-identity";
 import { inputDirectory, isUploadedFileId, type UploadedInputFile } from "@/lib/files/user-input";
@@ -645,13 +645,17 @@ interface SkillGuardContext {
 async function guardSkillCall(ctx: SkillGuardContext, skillId: string, functionName: string, rawArgs: unknown): Promise<string | undefined> {
   const args = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs) ? rawArgs as Record<string, unknown> : {};
   if (skillId === "manage-files" && functionName === "run_shell" && typeof args.command === "string") {
-    const violation = protectedPushViolation(args.command);
+    const violation = gitSafetyViolation(args.command);
     if (violation) return JSON.stringify({ ok: false, error: violation });
   }
-  if (skillId !== "github" || (functionName !== "github_commit_file" && functionName !== "github_open_pr")) return undefined;
+  if (skillId !== "github" || !["github_commit_file", "github_open_pr", "github_fork", "github_create_branch"].includes(functionName)) return undefined;
 
   const repo = typeof args.repo === "string" ? args.repo.trim() : "";
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return JSON.stringify({ ok: false, error: "repo must be in owner/name format." });
+  if (functionName !== "github_fork") args.branch = dioneBranchName(args.branch);
+  const branch = String(args.branch ?? "");
+  // Creating a dione/* branch changes nothing a person relies on, so it needs no card.
+  if (functionName === "github_create_branch") return undefined;
   const ownsIdentity = canManageHostGithub(ctx.userId);
   if (!ownsIdentity) args.co_author = false;
   const coAuthor = ownsIdentity ? readGithubIdentity().coAuthor : "";
@@ -663,7 +667,7 @@ async function guardSkillCall(ctx: SkillGuardContext, skillId: string, functionN
     let previous = "";
     let existed = false;
     try {
-      const raw = safeJson(await runSkillFunction(ctx.mode, "github", "github_get_file", { repo, path: filePath, branch: "dione" }, undefined, ctx.playerStoragePath, ctx.userId, ctx.uploadedFiles, ctx.sessionId, ctx.sandboxSettings, ctx.signal));
+      const raw = safeJson(await runSkillFunction(ctx.mode, "github", "github_get_file", { repo, path: filePath, branch }, undefined, ctx.playerStoragePath, ctx.userId, ctx.uploadedFiles, ctx.sessionId, ctx.sandboxSettings, ctx.signal));
       const result = raw.result && typeof raw.result === "object" ? raw.result as Record<string, unknown> : raw;
       if (result.ok !== false && typeof result.content === "string") {
         previous = result.content;
@@ -676,7 +680,7 @@ async function guardSkillCall(ctx: SkillGuardContext, skillId: string, functionN
       kind: "git_write",
       operation: "commit",
       repo,
-      branch: "dione",
+      branch,
       title: message.slice(0, 500),
       ...(coAuthor && args.co_author !== false ? { coAuthor } : {}),
       files: [{ path: filePath, status: existed ? "modified" : "added", additions: change.additions, deletions: change.deletions }],
@@ -684,17 +688,19 @@ async function guardSkillCall(ctx: SkillGuardContext, skillId: string, functionN
       // github_get_file returns at most 60,000 characters, so larger files cannot be diffed exactly.
       ...(change.approximate || previous.length >= 60_000 ? { diffApproximate: true } : {}),
     };
+  } else if (functionName === "github_fork") {
+    details = { kind: "git_write", operation: "fork", repo, branch: "", title: `Fork ${repo}`, files: [] };
   } else {
     const title = typeof args.title === "string" && args.title.trim() ? args.title.trim() : "Updates from Dione";
     const body = typeof args.body === "string" ? args.body.trim() : "";
     const base = typeof args.base === "string" ? args.base.trim() : "";
-    details = { kind: "git_write", operation: "pull_request", repo, branch: "dione", ...(base ? { baseBranch: base } : {}), title: title.slice(0, 300), ...(body ? { body: body.slice(0, 4000) } : {}), files: [] };
+    details = { kind: "git_write", operation: "pull_request", repo, branch, ...(base ? { baseBranch: base } : {}), title: title.slice(0, 300), ...(body ? { body: body.slice(0, 4000) } : {}), files: [] };
   }
   const approved = await requestPermission({
     userId: ctx.userId,
     sessionKey: ctx.sessionId,
     actionKey: `github-write:${randomUUID()}`,
-    action: details.operation === "commit" ? `Commit to ${repo} on the dione branch` : `Open a pull request in ${repo}`,
+    action: details.operation === "commit" ? `Commit to ${repo} on ${branch}` : details.operation === "fork" ? `Fork ${repo} into Dione's GitHub account` : `Open a pull request in ${repo}`,
     commandOrPath: details.operation === "commit" ? details.files[0].path : details.title,
     risk: "medium",
     onEvent: ctx.onEvent,
@@ -819,7 +825,7 @@ async function runModelTool(
     const cmd = String(args.command || "").trim();
     const cwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : undefined;
     if (!cmd) return JSON.stringify({ ok: false, error: "Command is empty." });
-    const pushViolation = protectedPushViolation(cmd);
+    const pushViolation = gitSafetyViolation(cmd);
     if (pushViolation) return JSON.stringify({ ok: false, error: pushViolation });
     const info = pcClassifyRisk(cmd);
     if (info.risk === "low") {
@@ -1618,7 +1624,7 @@ export async function generateAIResponse(input: {
   ].filter(Boolean).join("\n\n");
 
   const messages: ChatMessage[] = [
-    { role: "system", content: mode === "rp" ? systemContent : systemContent + "\n\n[Execution Environment Routing]\n- Use HOST PC tools (run_pc_command, search_pc_files, list_pc_files, read_pc_file) ONLY when the user explicitly asks about their real PC, laptop, OS, running processes (ps, free, df, uname), memory/CPU/disk, desktop settings, wallpaper, installed apps, or local folders (e.g. 'my PC', 'my Downloads', 'my Pictures', 'local files'). For general image requests (like 'find Lana Del Rey pics', outfits, places, wallpapers), ALWAYS use web_search(kind=\"images\"), NEVER search_pc_files.\n- Use DOCKER WORKSPACE tools (run_shell and workspace file tools) ONLY for building, compiling, testing, or running isolated code projects and generated apps.\n- Never say tools like ps/top are missing just because they are absent inside Docker—use run_pc_command on the Host PC instead.\n- When editing or adding files for a GitHub repo, verify in Docker if needed, then ALWAYS push with github_commit_file (on a dione/... branch) and call github_open_pr for manual review—do NOT stop at export_file." },
+    { role: "system", content: mode === "rp" ? systemContent : systemContent + "\n\n[Execution Environment Routing]\n- Use HOST PC tools (run_pc_command, search_pc_files, list_pc_files, read_pc_file) ONLY when the user explicitly asks about their real PC, laptop, OS, running processes (ps, free, df, uname), memory/CPU/disk, desktop settings, wallpaper, installed apps, or local folders (e.g. 'my PC', 'my Downloads', 'my Pictures', 'local files'). For general image requests (like 'find Lana Del Rey pics', outfits, places, wallpapers), ALWAYS use web_search(kind=\"images\"), NEVER search_pc_files.\n- Use DOCKER WORKSPACE tools (run_shell and workspace file tools) ONLY for building, compiling, testing, or running isolated code projects and generated apps.\n- Never say tools like ps/top are missing just because they are absent inside Docker—use run_pc_command on the Host PC instead.\n- When editing or adding files for a GitHub repo, verify in Docker if needed, then ALWAYS push with github_commit_file on a dione/<task-slug> branch (pass the same branch to every commit and to github_open_pr) and call github_open_pr for manual review—do NOT stop at export_file. If the repo is not writable, call github_fork first. Never push to main/master/production from a shell." },
     ...promptHistory.map((message) => ({ role: message.role, content: message.content })),
   ];
   let finalText = "";

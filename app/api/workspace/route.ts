@@ -8,6 +8,7 @@ import { skillOutputDirectory } from "@/lib/files/user-output";
 import { unifiedDiff } from "@/lib/diff";
 import { runSkillFunction } from "@/lib/ai/skills";
 import { canManageHostGithub } from "@/lib/github-identity";
+import { dioneBranchName } from "@/lib/git-guard";
 
 const safeSession = (value: string) => /^[\w-]{1,100}$/.test(value);
 const safeRelative = (value: string) => {
@@ -220,6 +221,13 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true, status: input.action === "destroy-container" ? "destroyed" : "recreated_on_next_command", workspaceFilesKept: true });
   }
   if (input.action === "github_commit") return await commitToGithub(user.id, input.conversationId, root, input);
+  if (input.action === "github_prs") {
+    const repo = typeof input.repo === "string" ? input.repo.trim() : "";
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return NextResponse.json({ error: "Enter the repository as owner/name." }, { status: 400 });
+    const result = skillResult(await runSkillFunction("coding", "github", "github_list_prs", { repo, state: "all" }, undefined, "", user.id, [], input.conversationId, undefined, AbortSignal.timeout(30_000)));
+    if (result.ok === false) return NextResponse.json({ error: String(result.error ?? "Could not list pull requests.").slice(0, 500) }, { status: 502 });
+    return NextResponse.json({ ok: true, pullRequests: Array.isArray(result.pullRequests) ? result.pullRequests : [] }, { headers: { "Cache-Control": "private, no-store" } });
+  }
   if (input.action === "rebuild") {
     for (const name of ["input_copies", "project", "exports", "logs", ".pylib", "meta", "uploads"]) {
       const target = path.join(root, name);
@@ -304,8 +312,8 @@ function skillResult(raw: string): Record<string, unknown> {
 }
 
 /**
- * Commits selected project files to the repository's `dione` branch through the GitHub skill.
- * The user approves in the workspace panel before this is called; the skill never writes main/master.
+ * Commits selected project files to a `dione/<task>` branch through the GitHub skill.
+ * The user approves in the workspace panel before this is called; the skill never writes main/master/production.
  */
 async function commitToGithub(userId: number, sessionId: string, root: string, input: Record<string, unknown>) {
   const repo = typeof input.repo === "string" ? input.repo.trim() : "";
@@ -330,21 +338,23 @@ async function commitToGithub(userId: number, sessionId: string, root: string, i
   }
 
   const coAuthor = input.includeCoAuthor === true && canManageHostGithub(userId);
+  let branch = dioneBranchName(input.branch, "workspace");
   const commits: Array<{ path: string; commitSha?: string; url?: string }> = [];
   for (const file of files) {
     const repoFilePath = prefix ? `${prefix}/${file.path}` : file.path;
-    const result = skillResult(await runSkillFunction("coding", "github", "github_commit_file", { repo, path: repoFilePath, content: file.content, message, co_author: coAuthor }, undefined, "", userId, [], sessionId, undefined, AbortSignal.timeout(120_000)));
+    const result = skillResult(await runSkillFunction("coding", "github", "github_commit_file", { repo, branch, path: repoFilePath, content: file.content, message, co_author: coAuthor }, undefined, "", userId, [], sessionId, undefined, AbortSignal.timeout(120_000)));
     if (result.ok === false) {
       return NextResponse.json({ error: `Committing ${repoFilePath} failed: ${String(result.error ?? "unknown error").slice(0, 500)}`, commits }, { status: 502 });
     }
+    if (typeof result.branch === "string" && result.branch) branch = result.branch;
     commits.push({ path: repoFilePath, ...(typeof result.commitSha === "string" ? { commitSha: result.commitSha } : {}), ...(typeof result.url === "string" ? { url: result.url } : {}) });
   }
 
   let pullRequest: { number?: number; url?: string; reused: boolean } | undefined;
   if (input.openPr === true) {
-    const result = skillResult(await runSkillFunction("coding", "github", "github_open_pr", { repo, title: message.split("\n")[0].slice(0, 200), body: `Committed from the Dione workspace:\n\n${commits.map((commit) => `- ${commit.path}`).join("\n")}` }, undefined, "", userId, [], sessionId, undefined, AbortSignal.timeout(60_000)));
+    const result = skillResult(await runSkillFunction("coding", "github", "github_open_pr", { repo, branch, title: message.split("\n")[0].slice(0, 200), body: `Committed from the Dione workspace:\n\n${commits.map((commit) => `- ${commit.path}`).join("\n")}` }, undefined, "", userId, [], sessionId, undefined, AbortSignal.timeout(60_000)));
     if (result.ok === false) return NextResponse.json({ ok: true, commits, pullRequestError: String(result.error ?? "Could not open the pull request.").slice(0, 500) });
     pullRequest = { ...(typeof result.prNumber === "number" ? { number: result.prNumber } : {}), ...(typeof result.url === "string" ? { url: result.url } : {}), reused: result.reusedExistingPr === true };
   }
-  return NextResponse.json({ ok: true, branch: "dione", commits, ...(pullRequest ? { pullRequest } : {}) });
+  return NextResponse.json({ ok: true, branch, commits, ...(pullRequest ? { pullRequest } : {}) });
 }

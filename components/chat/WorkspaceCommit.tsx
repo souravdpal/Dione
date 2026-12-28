@@ -1,19 +1,82 @@
 "use client";
 
 import { useState } from "react";
-import { ExternalLink, GitBranch, Loader2 } from "lucide-react";
+import { ExternalLink, GitBranch, GitPullRequest, Loader2, RefreshCw } from "lucide-react";
 import type { ChatActionFile, ChatGitWriteDetails } from "@/interface";
 import { GitApprovalCard, type GitApprovalEdits } from "./ActionCard";
 
 type CommitResult = {
+  branch?: string;
   commits: Array<{ path: string; url?: string }>;
   pullRequest?: { number?: number; url?: string; reused: boolean };
   pullRequestError?: string;
 };
 
-const repoStorageKey = (conversationId: string) => `dione:workspace-repo:${conversationId}`;
+type PullRequestSummary = { number: number; title: string; state: string; draft?: boolean; branch: string; base?: string; url: string };
 
-/** Compose, review, and commit selected workspace files to the repository's `dione` branch. */
+const repoStorageKey = (conversationId: string) => `dione:workspace-repo:${conversationId}`;
+const branchStorageKey = (conversationId: string) => `dione:workspace-branch:${conversationId}`;
+const PR_STATE_STYLE: Record<string, string> = {
+  open: "border-emerald-400/30 bg-emerald-500/10 text-emerald-300",
+  merged: "border-violet-400/30 bg-violet-500/10 text-violet-200",
+  closed: "border-zinc-500/30 bg-zinc-500/10 text-zinc-400",
+};
+
+/** Lists the pull requests Dione opened from its `dione/*` branches in a repository. */
+function DionePullRequests({ conversationId, repo }: { conversationId: string; repo: string }) {
+  const [prs, setPrs] = useState<PullRequestSummary[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const load = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const response = await fetch("/api/workspace", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conversationId, action: "github_prs", repo }),
+      });
+      const body = await response.json().catch(() => ({})) as { pullRequests?: PullRequestSummary[]; error?: string };
+      if (!response.ok) throw new Error(body.error || "Could not list pull requests.");
+      setPrs(body.pullRequests ?? []);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not list pull requests.");
+    } finally {
+      setLoading(false);
+    }
+  };
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return null;
+  return (
+    <div className="rounded-xl border border-white/10 bg-white/[0.03] p-2.5 text-[11px]">
+      <div className="flex items-center gap-1.5 text-zinc-400">
+        <GitPullRequest className="h-3.5 w-3.5" />
+        <span className="min-w-0 flex-1 truncate">Dione&apos;s pull requests in <span className="font-mono text-zinc-300">{repo}</span></span>
+        <button type="button" onClick={() => void load()} disabled={loading} title="Refresh" className="rounded p-1 hover:bg-white/10 disabled:opacity-50">
+          {loading ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
+        </button>
+      </div>
+      {error && <p className="mt-1.5 text-rose-400">{error}</p>}
+      {prs === null && !loading && !error && <button type="button" onClick={() => void load()} className="mt-1.5 text-zinc-500 hover:text-zinc-300">Show pull requests</button>}
+      {prs && !prs.length && <p className="mt-1.5 text-zinc-500">No pull requests from dione/* branches yet.</p>}
+      {prs && prs.length > 0 && (
+        <ul className="mt-1.5 space-y-1">
+          {prs.map((pr) => (
+            <li key={pr.number}>
+              <a href={pr.url} target="_blank" rel="noreferrer" className="flex min-w-0 items-center gap-2 rounded-lg px-1.5 py-1 hover:bg-white/[0.05]">
+                <span className={`shrink-0 rounded-full border px-1.5 py-px text-[9.5px] font-semibold uppercase ${PR_STATE_STYLE[pr.state] ?? PR_STATE_STYLE.closed}`}>{pr.draft ? "draft" : pr.state}</span>
+                <span className="shrink-0 tabular-nums text-zinc-500">#{pr.number}</span>
+                <span className="min-w-0 flex-1 truncate text-zinc-200">{pr.title}</span>
+                <span className="hidden shrink-0 font-mono text-zinc-500 sm:inline">{pr.branch}</span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** Compose, review, and commit selected workspace files to a `dione/<task>` branch. */
 export function WorkspaceCommit({ conversationId, files, onClose }: { conversationId: string; files: Array<{ path: string; status: ChatActionFile["status"] }>; onClose: () => void }) {
   const [details, setDetails] = useState<ChatGitWriteDetails | null>(null);
   const [loading, setLoading] = useState(false);
@@ -21,6 +84,8 @@ export function WorkspaceCommit({ conversationId, files, onClose }: { conversati
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [repoPath, setRepoPath] = useState("");
+  const [branch, setBranch] = useState("");
+  const [committedRepo, setCommittedRepo] = useState("");
   const [openPr, setOpenPr] = useState(true);
   const [result, setResult] = useState<CommitResult | null>(null);
 
@@ -38,11 +103,13 @@ export function WorkspaceCommit({ conversationId, files, onClose }: { conversati
         })),
       ]);
       const combined = diffs.map((entry) => entry.diff).filter(Boolean).join("\n");
+      const savedBranch = window.localStorage.getItem(branchStorageKey(conversationId)) ?? "";
+      setBranch(savedBranch);
       setDetails({
         kind: "git_write",
         operation: "commit",
         repo: window.localStorage.getItem(repoStorageKey(conversationId)) ?? "",
-        branch: "dione",
+        branch: savedBranch ? `dione/${savedBranch}` : "dione/workspace",
         title: files.length === 1 ? `Update ${files[0].path}` : `Update ${files.length} files from the Dione workspace`,
         ...(typeof config.coAuthor === "string" && config.coAuthor ? { coAuthor: config.coAuthor } : {}),
         files: diffs.map((entry) => ({ path: entry.file.path, status: entry.file.status, additions: entry.additions, deletions: entry.deletions })),
@@ -60,6 +127,7 @@ export function WorkspaceCommit({ conversationId, files, onClose }: { conversati
     setBusy(true);
     setError("");
     window.localStorage.setItem(repoStorageKey(conversationId), edits.repo);
+    window.localStorage.setItem(branchStorageKey(conversationId), branch.trim());
     try {
       const response = await fetch("/api/workspace", {
         method: "POST",
@@ -72,13 +140,15 @@ export function WorkspaceCommit({ conversationId, files, onClose }: { conversati
           paths: files.map((file) => file.path),
           includeCoAuthor: edits.includeCoAuthor,
           openPr,
+          ...(branch.trim() ? { branch: branch.trim() } : {}),
           ...(repoPath.trim() ? { repoPath: repoPath.trim() } : {}),
         }),
       });
       const body = await response.json().catch(() => ({})) as CommitResult & { error?: string };
       if (!response.ok) throw new Error(body.error || "The commit failed.");
       setResult(body);
-      setStatus(`Committed ${body.commits.length} ${body.commits.length === 1 ? "file" : "files"} to dione`);
+      setCommittedRepo(edits.repo);
+      setStatus(`Committed ${body.commits.length} ${body.commits.length === 1 ? "file" : "files"} to ${body.branch ?? "the working branch"}`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The commit failed.");
     } finally {
@@ -110,11 +180,25 @@ export function WorkspaceCommit({ conversationId, files, onClose }: { conversati
         editable
         busy={busy}
         status={status}
-        approveLabel="Commit to dione"
+        approveLabel="Commit to branch"
         onApprove={(edits) => void commit(edits)}
         onCancel={onClose}
       >
         <div className="mt-3 space-y-2 text-xs">
+          <label className="block">
+            <span className="text-zinc-500">Task branch</span>
+            <div className="mt-1 flex items-center rounded-lg border border-white/10 bg-black/40 font-mono text-xs focus-within:border-violet-400/60">
+              <span className="pl-2.5 text-zinc-500">dione/</span>
+              <input
+                value={branch}
+                onChange={(event) => setBranch(event.target.value.replace(/^dione\//i, ""))}
+                disabled={busy || Boolean(status)}
+                placeholder="workspace"
+                aria-label="Task branch name"
+                className="w-full bg-transparent py-1.5 pr-2.5 text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+              />
+            </div>
+          </label>
           <label className="block">
             <span className="text-zinc-500">Folder in repository (optional)</span>
             <input
@@ -127,7 +211,7 @@ export function WorkspaceCommit({ conversationId, files, onClose }: { conversati
           </label>
           <label className="inline-flex items-center gap-2 text-zinc-300">
             <input type="checkbox" checked={openPr} disabled={busy || Boolean(status)} onChange={(event) => setOpenPr(event.target.checked)} className="accent-violet-500" />
-            Open or update the dione pull request
+            Open or update this branch&apos;s pull request
           </label>
         </div>
       </GitApprovalCard>
@@ -149,6 +233,7 @@ export function WorkspaceCommit({ conversationId, files, onClose }: { conversati
           <button type="button" onClick={onClose} className="mt-1 text-zinc-400 hover:text-zinc-200">Done</button>
         </div>
       )}
+      <DionePullRequests key={committedRepo || details.repo} conversationId={conversationId} repo={committedRepo || details.repo} />
     </div>
   );
 }

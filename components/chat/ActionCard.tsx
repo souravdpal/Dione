@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState, type ReactNode } from "react";
-import { Check, ChevronDown, FileDiff, GitBranch, GitPullRequest, Loader2, MessageSquareText, ShieldCheck, X } from "lucide-react";
+import { Check, ChevronDown, FileDiff, GitBranch, GitFork, GitPullRequest, Loader2, MessageSquareText, ShieldCheck, X } from "lucide-react";
 import type { ChatActionFile, ChatChoiceForm, ChatGitWriteDetails, SkillGuiArtifact } from "@/interface";
 
 const FILE_STATUS_STYLE: Record<ChatActionFile["status"], { letter: string; className: string }> = {
@@ -76,9 +76,10 @@ export function GitApprovalCard({
   const [includeCoAuthor, setIncludeCoAuthor] = useState(Boolean(details.coAuthor));
   const [showDiff, setShowDiff] = useState(!editable && Boolean(details.diff) && (details.diff?.length ?? 0) < 6000);
   const isCommit = details.operation === "commit";
+  const isFork = details.operation === "fork";
   const totals = details.files.reduce((sum, file) => ({ additions: sum.additions + file.additions, deletions: sum.deletions + file.deletions }), { additions: 0, deletions: 0 });
   const repoValid = /^[\w.-]+\/[\w.-]+$/.test(repo.trim());
-  const canApprove = !busy && !status && !closed && repoValid && Boolean(title.trim()) && (!isCommit || details.files.length > 0);
+  const canApprove = !busy && !status && !closed && repoValid && (isFork || Boolean(title.trim())) && (!isCommit || details.files.length > 0);
   const inputClass = "w-full rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-violet-400/60 focus:outline-none";
 
   return (
@@ -86,8 +87,8 @@ export function GitApprovalCard({
       className={`col-span-full rounded-2xl border border-violet-400/30 bg-[#0d0d14]/95 p-4 text-zinc-200 shadow-[0_0_24px_rgba(139,92,246,0.10)] ${closed ? "pointer-events-none opacity-50" : ""}`}
     >
       <header className="flex flex-wrap items-center gap-2">
-        {isCommit ? <GitBranch className="h-4 w-4 text-violet-300" /> : <GitPullRequest className="h-4 w-4 text-violet-300" />}
-        <h3 className="text-sm font-semibold text-zinc-100">{isCommit ? "Approve GitHub commit" : "Approve pull request"}</h3>
+        {isCommit ? <GitBranch className="h-4 w-4 text-violet-300" /> : isFork ? <GitFork className="h-4 w-4 text-violet-300" /> : <GitPullRequest className="h-4 w-4 text-violet-300" />}
+        <h3 className="text-sm font-semibold text-zinc-100">{isCommit ? "Approve GitHub commit" : isFork ? "Approve fork" : "Approve pull request"}</h3>
         <span className="rounded-full border border-violet-400/30 bg-violet-500/10 px-2 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-violet-200">Write access</span>
       </header>
 
@@ -98,18 +99,27 @@ export function GitApprovalCard({
             ? <input aria-label="Repository" value={repo} onChange={(event) => setRepo(event.target.value)} placeholder="owner/name" className={inputClass} />
             : <span className="font-mono text-zinc-100">{details.repo}</span>}
         </dd>
-        <dt className="text-zinc-500">Branch</dt>
-        <dd className="flex min-w-0 items-center gap-1.5 font-mono text-zinc-100">
-          {details.branch}
-          {details.baseBranch && <span className="text-zinc-500">→ {details.baseBranch}</span>}
-          {!details.baseBranch && !isCommit && <span className="text-zinc-500">→ default branch</span>}
-        </dd>
-        <dt className="text-zinc-500">{isCommit ? "Message" : "Title"}</dt>
-        <dd className="min-w-0">
-          {editable
-            ? <input aria-label={isCommit ? "Commit message" : "Pull request title"} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Describe the change" className={inputClass} />
-            : <span className="whitespace-pre-wrap break-words text-zinc-100">{details.title}</span>}
-        </dd>
+        {isFork ? (
+          <>
+            <dt className="text-zinc-500">Creates</dt>
+            <dd className="min-w-0 text-zinc-300">A copy of this repository in Dione&apos;s GitHub account. Changes then arrive here as pull requests.</dd>
+          </>
+        ) : (
+          <>
+            <dt className="text-zinc-500">Branch</dt>
+            <dd className="flex min-w-0 items-center gap-1.5 font-mono text-zinc-100">
+              <span className="truncate">{details.branch}</span>
+              {details.baseBranch && <span className="shrink-0 text-zinc-500">→ {details.baseBranch}</span>}
+              {!details.baseBranch && !isCommit && <span className="shrink-0 text-zinc-500">→ default branch</span>}
+            </dd>
+            <dt className="text-zinc-500">{isCommit ? "Message" : "Title"}</dt>
+            <dd className="min-w-0">
+              {editable
+                ? <input aria-label={isCommit ? "Commit message" : "Pull request title"} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Describe the change" className={inputClass} />
+                : <span className="whitespace-pre-wrap break-words text-zinc-100">{details.title}</span>}
+            </dd>
+          </>
+        )}
         {details.coAuthor && (
           <>
             <dt className="text-zinc-500">Co-author</dt>
@@ -165,7 +175,7 @@ export function GitApprovalCard({
 
       <p className="mt-3 flex items-center gap-1.5 text-[10.5px] text-zinc-500">
         <ShieldCheck className="h-3.5 w-3.5 text-emerald-400/80" />
-        Writes only to the <code className="font-mono text-zinc-400">dione</code> branch. main/master are never written or force-pushed.
+        Writes only to <code className="font-mono text-zinc-400">dione/&lt;task&gt;</code> branches. main, master, and production are never written, force-pushed, or deleted.
       </p>
 
       {status ? (
@@ -182,7 +192,7 @@ export function GitApprovalCard({
             className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3.5 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200 disabled:opacity-50"
           >
             {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
-            {approveLabel ?? (isCommit ? "Approve commit" : "Approve pull request")}
+            {approveLabel ?? (isCommit ? "Approve commit" : isFork ? "Approve fork" : "Approve pull request")}
           </button>
           <button
             type="button"

@@ -140,7 +140,7 @@ export interface ChatActionFile {
 
 export interface ChatGitWriteDetails {
   kind: "git_write";
-  operation: "commit" | "pull_request";
+  operation: "commit" | "pull_request" | "fork";
   repo: string;
   branch: string;
   baseBranch?: string;
