@@ -15,6 +15,7 @@ import { SkillInteractiveJsx } from "./SkillInteractiveJsx";
 import { TerminalCard } from "./TerminalCard";
 import { DiffCard } from "./DiffCard";
 import { PermissionCard } from "./PermissionCard";
+import { ActionCard } from "./ActionCard";
 
 type SkillArtifactsProps = {
   artifacts: SkillGuiArtifact[];
@@ -258,10 +259,10 @@ export function SkillArtifacts({
           if (artifact.kind === "html") {
             return <div key={key} className="col-span-full"><HtmlArtifactPreview artifact={artifact} /></div>;
           }
-          if (artifact.kind === "jsx") return <SkillInteractiveJsx key={key} artifact={artifact} active={interactiveActive} />;
+          if (artifact.kind === "jsx") return artifact.form ? <ActionCard key={key} artifact={artifact} active={interactiveActive} /> : <SkillInteractiveJsx key={key} artifact={artifact} active={interactiveActive} />;
           if (artifact.kind === "terminal") return <TerminalCard key={key} artifact={artifact} conversationId={conversationId} />;
           if (artifact.kind === "diff") return <DiffCard key={key} artifact={artifact} conversationId={conversationId} />;
-          if (artifact.kind === "permission_request") return <PermissionCard key={key} artifact={artifact} active={interactiveActive} />;
+          if (artifact.kind === "permission_request") return artifact.actionDetails ? <ActionCard key={key} artifact={artifact} active={interactiveActive} /> : <PermissionCard key={key} artifact={artifact} active={interactiveActive} />;
           if (artifact.kind === "file_tree") return <section key={key} className="col-span-full rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-white/[0.08] dark:bg-[#171719]"><h3 className="mb-2 text-xs font-semibold text-zinc-700 dark:text-zinc-200">{artifact.label || "Workspace files"}</h3><ul className="max-h-64 space-y-1 overflow-auto font-mono text-[11px] text-zinc-600 dark:text-zinc-300">{artifact.files?.map((file) => <li key={file} className="truncate">{file}</li>)}</ul></section>;
           if (artifact.kind === "image") {
             const isSingleImage = artifacts.filter((item) => item.kind === "image").length === 1;

@@ -113,7 +113,41 @@ export type SkillGuiArtifact = {
   risk?: "low" | "medium" | "high";
   scope?: "once" | "session";
   commandOrPath?: string;
+  /** Rich approval content (repo, branch, files, diff) rendered by ActionCard instead of the plain permission card. */
+  actionDetails?: ChatActionDetails;
+  /** Structured question for a jsx card, rendered by ActionCard as a choice/form card. */
+  form?: ChatChoiceForm;
 };
+
+export interface ChatActionFile {
+  path: string;
+  status: "added" | "modified" | "deleted";
+  additions: number;
+  deletions: number;
+}
+
+export interface ChatGitWriteDetails {
+  kind: "git_write";
+  operation: "commit" | "pull_request";
+  repo: string;
+  branch: string;
+  baseBranch?: string;
+  /** Commit message, or the pull request title. */
+  title: string;
+  body?: string;
+  coAuthor?: string;
+  files: ChatActionFile[];
+  diff?: string;
+  diffApproximate?: boolean;
+}
+
+export type ChatActionDetails = ChatGitWriteDetails;
+
+export interface ChatChoiceForm {
+  question: string;
+  choices: string[];
+  allowFreeText: boolean;
+}
 
 export interface UploadedChatFile {
   id: string;
@@ -244,7 +278,7 @@ export type ChatStreamEvent =
   | { type: "tool_start"; id: string; tool: string; label: string }
   | { type: "tool_result"; id: string; tool: string; label: string; status: "complete" | "error"; search?: ChatSearchResults }
   | { type: "vision_action"; action: "open" | "save" | "reject"; searchId: string; resultId: string; index: number; title?: string }
-  | { type: "permission_request"; id: string; title: string; action: string; commandOrPath: string; risk: "low" | "medium" | "high"; scope: "once" | "session" }
+  | { type: "permission_request"; id: string; title: string; action: string; commandOrPath: string; risk: "low" | "medium" | "high"; scope: "once" | "session"; details?: ChatActionDetails }
   | { type: "skill_artifact"; artifact: SkillGuiArtifact }
   | { type: "message_saved"; role: "user" | "assistant"; dbId: number }
   | { type: "subagent_plan"; runs: Array<{ id: string; role: ChatSubagentRole; goal: string }> }

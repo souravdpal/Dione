@@ -96,6 +96,18 @@ function normalizeJsxNode(value: unknown, budget: { nodes: number }, depth = 0):
   return { type: node.type as SkillJsxNode["type"], ...(Object.keys(props).length ? { props } : {}), ...(children.length ? { children } : {}) };
 }
 
+function normalizeChoiceForm(raw: unknown): Pick<SkillGuiArtifact, "form"> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const form = raw as Record<string, unknown>;
+  const question = typeof form.question === "string" ? form.question.trim().slice(0, 1000) : "";
+  const choices = Array.isArray(form.choices)
+    ? form.choices.filter((choice): choice is string => typeof choice === "string" && Boolean(choice.trim())).slice(0, 6).map((choice) => choice.trim().slice(0, 160))
+    : [];
+  const allowFreeText = form.allowFreeText !== false;
+  if (!question || (!choices.length && !allowFreeText)) return {};
+  return { form: { question, choices, allowFreeText } };
+}
+
 function normalizeGuiEvent(raw: unknown): ChatStreamEvent | null {
   if (!raw || typeof raw !== "object") return null;
   const event = raw as Record<string, unknown>;
@@ -189,6 +201,7 @@ function normalizeGuiEvent(raw: unknown): ChatStreamEvent | null {
     ...(kind === "diff" ? { path: String(item.path).slice(0, 1000), diff: String(item.diff).slice(0, 100_000), state: ["modified", "added", "deleted", "original", "exported"].includes(String(item.state)) ? item.state as SkillGuiArtifact["state"] : "modified" } : {}),
     ...(kind === "file_tree" ? { files: (item.files as string[]).slice(0, 500).map((file) => file.slice(0, 500)) } : {}),
     ...(kind === "permission_request" ? { permissionId: String(item.permissionId), action: String(item.action).slice(0, 300), commandOrPath: typeof item.commandOrPath === "string" ? item.commandOrPath.slice(0, 2000) : "", risk: item.risk as SkillGuiArtifact["risk"], scope: item.scope === "session" ? "session" : "once" } : {}),
+    ...(kind === "jsx" ? normalizeChoiceForm(item.form) : {}),
     ...(typeof item.gameStatus === "string" && item.gameStatus.trim() ? { gameStatus: item.gameStatus.trim().slice(0, 40) } : {}),
   };
   return { type: "skill_artifact", artifact };
@@ -345,7 +358,9 @@ export async function runSkillFunction(
   const skill = skills.find((entry) => entry.id === skillId && entry.functions.some((fn) => fn.name === functionName));
   if (!skill || !validFunctionName.test(functionName)) return JSON.stringify({ ok: false, error: "That skill function is not registered for this mode." });
   const inputJson = JSON.stringify(args ?? {});
-  if (inputJson.length > 10_000) return JSON.stringify({ ok: false, error: "Skill arguments must be 10,000 characters or fewer." });
+  // Committed files travel as a single argument, so this function needs room for a whole source file.
+  const argumentLimit = skillId === "github" && functionName === "github_commit_file" ? 1_000_000 : 10_000;
+  if (inputJson.length > argumentLimit) return JSON.stringify({ ok: false, error: `Skill arguments must be ${argumentLimit.toLocaleString("en-US")} characters or fewer.` });
   let outputDirectory = "";
   if (interactionOwnerId !== undefined) {
     try {

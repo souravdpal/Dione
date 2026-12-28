@@ -5,6 +5,8 @@ import path from "node:path";
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth/session";
 import { skillOutputDirectory } from "@/lib/files/user-output";
+import { unifiedDiff } from "@/lib/diff";
+import { runSkillFunction } from "@/lib/ai/skills";
 
 const safeSession = (value: string) => /^[\w-]{1,100}$/.test(value);
 const safeRelative = (value: string) => {
@@ -173,10 +175,8 @@ export async function GET(request: Request) {
       if (match) resolvedOriginal = path.join(root, "input_copies", match);
     }
     const [original, current] = await Promise.all([readSafe(path.join(root, "input_copies"), resolvedOriginal), readSafe(path.join(root, "project"), projectPath)]);
-    const oldLines = original.split("\n");
-    const newLines = current.split("\n");
-    const diff = original === current ? "" : [`--- input_copies/${filePath}`, `+++ project/${filePath}`, ...oldLines.map((line) => `-${line}`), ...newLines.map((line) => `+${line}`)].join("\n");
-    return NextResponse.json({ path: filePath, state: manifest.files?.[`project/${filePath}`]?.state ?? (current ? "added" : "deleted"), diff: diff.slice(0, 100_000) }, { headers: { "Cache-Control": "private, no-store" } });
+    const change = unifiedDiff(original, current, `input_copies/${filePath}`, `project/${filePath}`);
+    return NextResponse.json({ path: filePath, state: manifest.files?.[`project/${filePath}`]?.state ?? (current ? "added" : "deleted"), diff: change.diff, additions: change.additions, deletions: change.deletions, approximate: change.approximate }, { headers: { "Cache-Control": "private, no-store" } });
   }
   const folders = ["project", "input_copies", "exports", "logs"];
   const trees = Object.fromEntries(await Promise.all(folders.map(async (folder) => {
@@ -218,6 +218,7 @@ export async function POST(request: Request) {
     if (result.status !== 0 && !`${result.stderr}${result.stdout}`.toLowerCase().includes("no such container")) return NextResponse.json({ error: (result.stderr || result.stdout || "Could not remove the container.").slice(0, 1000) }, { status: 500 });
     return NextResponse.json({ ok: true, status: input.action === "destroy-container" ? "destroyed" : "recreated_on_next_command", workspaceFilesKept: true });
   }
+  if (input.action === "github_commit") return await commitToGithub(user.id, input.conversationId, root, input);
   if (input.action === "rebuild") {
     for (const name of ["input_copies", "project", "exports", "logs", ".pylib", "meta", "uploads"]) {
       const target = path.join(root, name);
@@ -288,4 +289,61 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Could not restore the original snapshot." }, { status: 500 });
   }
   return NextResponse.json({ ok: true, path: rel });
+}
+
+const MAX_COMMIT_FILE_BYTES = 700_000;
+
+function skillResult(raw: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    return parsed.result && typeof parsed.result === "object" && !Array.isArray(parsed.result) ? { ...parsed.result as Record<string, unknown>, ...(parsed.ok === false ? { ok: false, error: parsed.error } : {}) } : parsed;
+  } catch {
+    return { ok: false, error: "GitHub returned an unreadable response." };
+  }
+}
+
+/**
+ * Commits selected project files to the repository's `dione` branch through the GitHub skill.
+ * The user approves in the workspace panel before this is called; the skill never writes main/master.
+ */
+async function commitToGithub(userId: number, sessionId: string, root: string, input: Record<string, unknown>) {
+  const repo = typeof input.repo === "string" ? input.repo.trim() : "";
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return NextResponse.json({ error: "Enter the repository as owner/name." }, { status: 400 });
+  const message = typeof input.message === "string" ? input.message.trim().slice(0, 2000) : "";
+  if (!message) return NextResponse.json({ error: "A commit message is required." }, { status: 400 });
+  const prefix = typeof input.repoPath === "string" ? input.repoPath.trim().replace(/^\/+|\/+$/g, "") : "";
+  if (prefix && !safeRelative(prefix)) return NextResponse.json({ error: "Invalid repository folder." }, { status: 400 });
+  const paths = Array.isArray(input.paths) ? [...new Set(input.paths.filter((item): item is string => typeof item === "string"))] : [];
+  if (!paths.length || paths.length > 50) return NextResponse.json({ error: "Select between 1 and 50 files to commit." }, { status: 400 });
+
+  const projectBase = path.join(root, "project");
+  const files: Array<{ path: string; content: string }> = [];
+  for (const relative of paths) {
+    if (!safeRelative(relative)) return NextResponse.json({ error: `Invalid workspace path: ${relative.slice(0, 200)}` }, { status: 400 });
+    const safe = await safeFilePath(projectBase, path.resolve(projectBase, relative));
+    if (!safe) return NextResponse.json({ error: `${relative} no longer exists in the workspace. Deleted files cannot be committed from here.` }, { status: 400 });
+    if (safe.info.size > MAX_COMMIT_FILE_BYTES) return NextResponse.json({ error: `${relative} is larger than ${Math.round(MAX_COMMIT_FILE_BYTES / 1000)} KB.` }, { status: 400 });
+    const buffer = await readFile(safe.path);
+    if (buffer.includes(0)) return NextResponse.json({ error: `${relative} looks like a binary file, which cannot be committed from here.` }, { status: 400 });
+    files.push({ path: relative, content: buffer.toString("utf8") });
+  }
+
+  const coAuthor = input.includeCoAuthor === true;
+  const commits: Array<{ path: string; commitSha?: string; url?: string }> = [];
+  for (const file of files) {
+    const repoFilePath = prefix ? `${prefix}/${file.path}` : file.path;
+    const result = skillResult(await runSkillFunction("coding", "github", "github_commit_file", { repo, path: repoFilePath, content: file.content, message, co_author: coAuthor }, undefined, "", userId, [], sessionId, undefined, AbortSignal.timeout(120_000)));
+    if (result.ok === false) {
+      return NextResponse.json({ error: `Committing ${repoFilePath} failed: ${String(result.error ?? "unknown error").slice(0, 500)}`, commits }, { status: 502 });
+    }
+    commits.push({ path: repoFilePath, ...(typeof result.commitSha === "string" ? { commitSha: result.commitSha } : {}), ...(typeof result.url === "string" ? { url: result.url } : {}) });
+  }
+
+  let pullRequest: { number?: number; url?: string; reused: boolean } | undefined;
+  if (input.openPr === true) {
+    const result = skillResult(await runSkillFunction("coding", "github", "github_open_pr", { repo, title: message.split("\n")[0].slice(0, 200), body: `Committed from the Dione workspace:\n\n${commits.map((commit) => `- ${commit.path}`).join("\n")}` }, undefined, "", userId, [], sessionId, undefined, AbortSignal.timeout(60_000)));
+    if (result.ok === false) return NextResponse.json({ ok: true, commits, pullRequestError: String(result.error ?? "Could not open the pull request.").slice(0, 500) });
+    pullRequest = { ...(typeof result.prNumber === "number" ? { number: result.prNumber } : {}), ...(typeof result.url === "string" ? { url: result.url } : {}), reused: result.reusedExistingPr === true };
+  }
+  return NextResponse.json({ ok: true, branch: "dione", commits, ...(pullRequest ? { pullRequest } : {}) });
 }

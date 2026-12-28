@@ -54,15 +54,19 @@ def _b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
-def _read_coauthor() -> str:
+def _read_identity() -> dict:
     try:
         p = Path.home() / ".hina_github.json"
         if p.exists():
             d = json.loads(p.read_text(encoding="utf-8"))
-            return str(d.get("coAuthor") or "").strip()
+            return d if isinstance(d, dict) else {}
     except Exception:
         pass
-    return ""
+    return {}
+
+
+def _read_coauthor() -> str:
+    return str(_read_identity().get("coAuthor") or "").strip()
 
 
 def _get_app_creds():
@@ -319,7 +323,7 @@ def github_create_branch(repo: str, branch: str = "", base: str = ""):
     }
 
 
-def github_commit_file(repo: str, branch: str = "", path: str = "", content: str = "", message: str = ""):
+def github_commit_file(repo: str, branch: str = "", path: str = "", content: str = "", message: str = "", co_author: bool = True):
     owner, name = _split_repo(repo)
     tok = _installation_token(owner, name)
     fp = path.lstrip("/")
@@ -329,12 +333,13 @@ def github_commit_file(repo: str, branch: str = "", path: str = "", content: str
     _, created = _ensure_dione_branch(owner, name, tok, default_br)
 
     msg = (message or f"Update {fp}").strip()
-    co = _read_coauthor()
+    co = _read_coauthor() if co_author else ""
     if co and "co-authored-by:" not in msg.lower():
         msg = f"{msg}\n\nCo-authored-by: {co}"
 
-    author_name = os.environ.get("GITHUB_AUTHOR_NAME", "Dione").strip() or "Dione"
-    author_email = os.environ.get("GITHUB_AUTHOR_EMAIL", "").strip()
+    identity = _read_identity()
+    author_name = os.environ.get("GITHUB_AUTHOR_NAME", "").strip() or str(identity.get("botName") or "").strip() or "Dione"
+    author_email = os.environ.get("GITHUB_AUTHOR_EMAIL", "").strip() or str(identity.get("email") or "").strip()
     body = {
         "message": msg,
         "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),

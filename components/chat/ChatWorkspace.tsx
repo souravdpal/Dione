@@ -680,7 +680,7 @@ export function ChatWorkspace() {
         ...session,
         messages: session.messages.map((message) => message.id !== messageId ? message : {
           ...message,
-          skillArtifacts: [...(message.skillArtifacts ?? []), { kind: "permission_request", permissionId: event.id, label: event.title, action: event.action, commandOrPath: event.commandOrPath, risk: event.risk, scope: event.scope }],
+          skillArtifacts: [...(message.skillArtifacts ?? []), { kind: "permission_request", permissionId: event.id, label: event.title, action: event.action, commandOrPath: event.commandOrPath, risk: event.risk, scope: event.scope, ...(event.details ? { actionDetails: event.details } : {}) }],
         }),
       }));
       return;

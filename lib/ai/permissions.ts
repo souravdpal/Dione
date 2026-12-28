@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import type { ChatStreamEvent } from "@/interface/chat";
+import type { ChatActionDetails, ChatStreamEvent } from "@/interface/chat";
 
 type Decision = "once" | "session" | "deny";
-type Pending = { userId: number; resolve: (decision: Decision) => void; timer: ReturnType<typeof setTimeout>; sessionKey: string; actionKey: string; signal?: AbortSignal; abort?: () => void };
+type Pending = { userId: number; resolve: (decision: Decision) => void; timer: ReturnType<typeof setTimeout>; sessionKey: string; actionKey: string; allowSession: boolean; signal?: AbortSignal; abort?: () => void };
 type Runtime = typeof globalThis & { __hinaPendingPermissions?: Map<string, Pending>; __hinaPermissionGrants?: Set<string> };
 const runtime = globalThis as Runtime;
 const pending = (runtime.__hinaPendingPermissions ??= new Map());
@@ -21,9 +21,13 @@ export async function requestPermission(input: {
   risk: "low" | "medium" | "high";
   onEvent?: (event: ChatStreamEvent) => void;
   signal?: AbortSignal;
+  details?: ChatActionDetails;
+  /** Writes such as commits pass false so every one needs its own approval. */
+  allowSession?: boolean;
 }): Promise<boolean> {
+  const allowSession = input.allowSession !== false;
   if (input.signal?.aborted) return false;
-  if (grants.has(grantKey(input.userId, input.sessionKey, input.actionKey))) return true;
+  if (allowSession && grants.has(grantKey(input.userId, input.sessionKey, input.actionKey))) return true;
   const id = randomUUID();
   let abortHandler: (() => void) | undefined;
   const decision = await new Promise<Decision>((resolve) => {
@@ -38,12 +42,12 @@ export async function requestPermission(input: {
       resolve("deny");
     };
     abortHandler = abort;
-    pending.set(id, { userId: input.userId, resolve, timer, sessionKey: input.sessionKey, actionKey: input.actionKey, signal: input.signal, abort });
+    pending.set(id, { userId: input.userId, resolve, timer, sessionKey: input.sessionKey, actionKey: input.actionKey, allowSession, signal: input.signal, abort });
     input.signal?.addEventListener("abort", abort, { once: true });
-    input.onEvent?.({ type: "permission_request", id, title: "Dione needs your approval", action: input.action, commandOrPath: input.commandOrPath.slice(0, 2000), risk: input.risk, scope: "once" });
+    input.onEvent?.({ type: "permission_request", id, title: "Dione needs your approval", action: input.action, commandOrPath: input.commandOrPath.slice(0, 2000), risk: input.risk, scope: "once", ...(input.details ? { details: input.details } : {}) });
   });
   if (abortHandler) input.signal?.removeEventListener("abort", abortHandler);
-  if (decision === "session") grants.add(grantKey(input.userId, input.sessionKey, input.actionKey));
+  if (decision === "session" && allowSession) grants.add(grantKey(input.userId, input.sessionKey, input.actionKey));
   return decision === "once" || decision === "session";
 }
 

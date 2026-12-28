@@ -234,7 +234,7 @@ def html(document: str, title: str = "HTML preview", height: int = 420) -> None:
     })
 
 
-def jsx(tree: dict, title: str = "Dione needs your input") -> dict:
+def jsx(tree: dict, title: str = "Dione needs your input", form: dict | None = None) -> dict:
     """Render a safe interactive JSX-style component tree and wait for its response.
 
     The tree is JSON data, not executable JavaScript. Allowed node types and
@@ -251,15 +251,16 @@ def jsx(tree: dict, title: str = "Dione needs your input") -> dict:
         raise ValueError("JSX tree must be 50,000 characters or fewer.")
 
     request_id = uuid.uuid4().hex
-    _send({
-        "kind": "artifact",
-        "artifact": {
-            "kind": "jsx",
-            "tree": tree,
-            "label": _text(title, "title"),
-            "requestId": request_id,
-        },
-    })
+    artifact = {
+        "kind": "jsx",
+        "tree": tree,
+        "label": _text(title, "title"),
+        "requestId": request_id,
+    }
+    # Optional structured description of a simple question so the chat can render a native choice card.
+    if isinstance(form, dict):
+        artifact["form"] = form
+    _send({"kind": "artifact", "artifact": artifact})
     source = getattr(sys, "__stdin__", None)
     if source is None:
         raise RuntimeError("Interactive JSX requires Dione's skill bridge.")

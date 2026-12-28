@@ -36,7 +36,7 @@ Read `path` from `repo` (`owner/name`), defaults to `dione` branch (falls back t
 Ensure the single persistent `dione` branch exists for `repo`.
 
 ## Function: github_commit_file
-Commit `content` to `path` on the persistent `dione` branch (never `main`, auto-adds `Co-authored-by`).
+Commit `content` to `path` on the persistent `dione` branch (never `main`). Adds the configured `Co-authored-by` trailer unless `co_author` is false. Dione shows the user an approval card with the diff first; if they cancel, do not retry unless asked.
 
 ## Function: github_open_pr
-Open or reuse the single Pull Request from `dione` into the repo's default branch for manual merge.
+Open or reuse the single Pull Request from `dione` into the repo's default branch for manual merge. The user approves the PR title and target in chat first.

@@ -4,7 +4,7 @@ import { classifyCommandRisk as pcClassifyRisk, kindOf as pcKindOf, listDir as p
 import { getSettings } from "../setting/settings";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   appendConversationMessage,
   setAgentTaskState,
@@ -31,7 +31,10 @@ import { searchVisionGallery } from "./vision/gallery";
 import { isImageFollowup, understandImageRequest } from "./vision/query_understanding";
 import { getLatestVisionSearchSession, linkVisionSearchToMessage, visionResultsForChat } from "./vision/store";
 import type { VisionSearchSession } from "./vision/types";
-import type { ChatSearchResults, ChatStreamEvent, SkillGuiArtifact } from "@/interface/chat";
+import type { ChatGitWriteDetails, ChatSearchResults, ChatStreamEvent, SkillGuiArtifact } from "@/interface/chat";
+import { protectedPushViolation } from "@/lib/git-guard";
+import { unifiedDiff } from "@/lib/diff";
+import { readGithubIdentity } from "@/lib/github-identity";
 import { inputDirectory, isUploadedFileId, type UploadedInputFile } from "@/lib/files/user-input";
 import { fetchProviderWithRetry } from "./provider-retry";
 import { DELEGATE_SUBAGENTS_TOOL, parseDelegation, runSubagents, type AgentToolSchema, type SubagentRole } from "./agents/orchestrator";
@@ -604,6 +607,85 @@ function imagesCountLabel(count: number) {
   return `${count} ${count === 1 ? "related image" : "related images"}`;
 }
 
+type SandboxToolSettings = { sandboxNetworkPolicy?: "off" | "ask" | "allow"; hostReadonlyPaths?: string[]; permissionMode?: "ask" | "allow"; allowHostReadonlyPaths?: boolean; allowDestructiveReset?: boolean };
+
+interface SkillGuardContext {
+  userId: number;
+  sessionId: string;
+  mode: "rp" | "coding" | "agentic" | "live" | "chess";
+  onEvent?: (event: ChatStreamEvent) => void;
+  signal?: AbortSignal;
+  playerStoragePath: string;
+  uploadedFiles: UploadedInputFile[];
+  sandboxSettings: SandboxToolSettings;
+}
+
+/**
+ * Runs before every skill call, both direct skill tools and the run_skill dispatcher.
+ * Returns a JSON error for the model when the call is blocked or the user cancels it.
+ * GitHub writes always need a fresh approval, even when Settings allow other actions.
+ */
+async function guardSkillCall(ctx: SkillGuardContext, skillId: string, functionName: string, rawArgs: unknown): Promise<string | undefined> {
+  const args = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs) ? rawArgs as Record<string, unknown> : {};
+  if (skillId === "manage-files" && functionName === "run_shell" && typeof args.command === "string") {
+    const violation = protectedPushViolation(args.command);
+    if (violation) return JSON.stringify({ ok: false, error: violation });
+  }
+  if (skillId !== "github" || (functionName !== "github_commit_file" && functionName !== "github_open_pr")) return undefined;
+
+  const repo = typeof args.repo === "string" ? args.repo.trim() : "";
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return JSON.stringify({ ok: false, error: "repo must be in owner/name format." });
+  const coAuthor = readGithubIdentity().coAuthor;
+  let details: ChatGitWriteDetails;
+  if (functionName === "github_commit_file") {
+    const filePath = typeof args.path === "string" ? args.path.trim().replace(/^\/+/, "") : "";
+    if (!filePath) return JSON.stringify({ ok: false, error: "path is required." });
+    const content = typeof args.content === "string" ? args.content : "";
+    let previous = "";
+    let existed = false;
+    try {
+      const raw = safeJson(await runSkillFunction(ctx.mode, "github", "github_get_file", { repo, path: filePath, branch: "dione" }, undefined, ctx.playerStoragePath, ctx.userId, ctx.uploadedFiles, ctx.sessionId, ctx.sandboxSettings, ctx.signal));
+      const result = raw.result && typeof raw.result === "object" ? raw.result as Record<string, unknown> : raw;
+      if (result.ok !== false && typeof result.content === "string") {
+        previous = result.content;
+        existed = true;
+      }
+    } catch { /* A new file, or GitHub is unreachable: preview the whole content as added. */ }
+    const change = unifiedDiff(previous, content, `a/${filePath}`, `b/${filePath}`, 40_000);
+    const message = typeof args.message === "string" && args.message.trim() ? args.message.trim() : `Update ${filePath}`;
+    details = {
+      kind: "git_write",
+      operation: "commit",
+      repo,
+      branch: "dione",
+      title: message.slice(0, 500),
+      ...(coAuthor && args.co_author !== false ? { coAuthor } : {}),
+      files: [{ path: filePath, status: existed ? "modified" : "added", additions: change.additions, deletions: change.deletions }],
+      diff: change.diff,
+      // github_get_file returns at most 60,000 characters, so larger files cannot be diffed exactly.
+      ...(change.approximate || previous.length >= 60_000 ? { diffApproximate: true } : {}),
+    };
+  } else {
+    const title = typeof args.title === "string" && args.title.trim() ? args.title.trim() : "Updates from Dione";
+    const body = typeof args.body === "string" ? args.body.trim() : "";
+    const base = typeof args.base === "string" ? args.base.trim() : "";
+    details = { kind: "git_write", operation: "pull_request", repo, branch: "dione", ...(base ? { baseBranch: base } : {}), title: title.slice(0, 300), ...(body ? { body: body.slice(0, 4000) } : {}), files: [] };
+  }
+  const approved = await requestPermission({
+    userId: ctx.userId,
+    sessionKey: ctx.sessionId,
+    actionKey: `github-write:${randomUUID()}`,
+    action: details.operation === "commit" ? `Commit to ${repo} on the dione branch` : `Open a pull request in ${repo}`,
+    commandOrPath: details.operation === "commit" ? details.files[0].path : details.title,
+    risk: "medium",
+    onEvent: ctx.onEvent,
+    signal: ctx.signal,
+    details,
+    allowSession: false,
+  });
+  return approved ? undefined : JSON.stringify({ ok: false, error: "The user cancelled this GitHub write, or the approval expired. Do not retry unless the user asks." });
+}
+
 async function runModelTool(
   userId: number,
   sessionId: string,
@@ -620,10 +702,11 @@ async function runModelTool(
     onSearchId?: (searchId: string) => void;
     rpCharacterId?: string;
   },
-  sandboxSettings: { sandboxNetworkPolicy?: "off" | "ask" | "allow"; hostReadonlyPaths?: string[]; permissionMode?: "ask" | "allow"; allowHostReadonlyPaths?: boolean; allowDestructiveReset?: boolean } = {},
+  sandboxSettings: SandboxToolSettings = {},
   signal?: AbortSignal,
 ): Promise<string> {
   const args = safeJson(toolCall.function.arguments);
+  const guardContext: SkillGuardContext = { userId, sessionId, mode, onEvent, signal, playerStoragePath, uploadedFiles, sandboxSettings };
   if (toolCall.function.name === "task_done") {
     const summary = typeof args.summary === "string" ? args.summary.trim().slice(0, 500) : "Task completed.";
     setAgentTaskState(userId, sessionId, "completed", summary || "Task completed.");
@@ -717,6 +800,8 @@ async function runModelTool(
     const cmd = String(args.command || "").trim();
     const cwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : undefined;
     if (!cmd) return JSON.stringify({ ok: false, error: "Command is empty." });
+    const pushViolation = protectedPushViolation(cmd);
+    if (pushViolation) return JSON.stringify({ ok: false, error: pushViolation });
     const info = pcClassifyRisk(cmd);
     if (info.risk === "low") {
       const t0 = Date.now();
@@ -935,6 +1020,8 @@ async function runModelTool(
     });
   }
   if (skillTarget) {
+    const blocked = await guardSkillCall(guardContext, skillTarget.skillId, skillTarget.functionName, args);
+    if (blocked) return blocked;
     if (skillTarget.skillId === "web" && skillTarget.functionName === "search_images") {
       const query = typeof args.query === "string" ? args.query.trim().slice(0, 256) : "";
       const requested = Number.isInteger(args.max_results) ? Number(args.max_results) : Number.isInteger(args.image_count) ? Number(args.image_count) : requestedImageCount(userRequest);
@@ -1002,6 +1089,8 @@ async function runModelTool(
   if (toolCall.function.name === "run_skill") {
     const skillId = typeof args.skill_id === "string" ? args.skill_id.trim() : "";
     const functionName = typeof args.function_name === "string" ? args.function_name.trim() : "";
+    const blocked = await guardSkillCall(guardContext, skillId, functionName, args.arguments);
+    if (blocked) return blocked;
     return runSkillFunction(mode, skillId, functionName, args.arguments, onEvent, playerStoragePath, userId, uploadedFiles, sessionId, sandboxSettings, signal);
   }
   return JSON.stringify({ ok: false, error: "Unknown memory tool." });

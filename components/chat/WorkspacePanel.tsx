@@ -1,9 +1,11 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { AlertCircle, Files, Gauge, RefreshCw, Terminal, X } from "lucide-react";
-import type { SkillGuiArtifact } from "@/interface";
+import { AlertCircle, Files, Gauge, RefreshCw, Search, Terminal, X } from "lucide-react";
+import type { ChatActionFile, SkillGuiArtifact } from "@/interface";
 import { DiffCard } from "./DiffCard";
+import { FileStatusBadge } from "./ActionCard";
+import { WorkspaceCommit } from "./WorkspaceCommit";
 
 type WorkspaceData = {
   manifest?: { files?: Record<string, { state?: string; size?: number; updatedAt?: string; originZip?: string }> };
@@ -12,6 +14,8 @@ type WorkspaceData = {
   containerStatus?: "running" | "stopped" | "not_created" | "unavailable";
 };
 type Tab = "Files" | "Changes" | "Terminal" | "System";
+const changeStates = new Set<string>(["modified", "added", "deleted"]);
+const isChangeState = (state: string | undefined): state is ChatActionFile["status"] => changeStates.has(state ?? "");
 
 export function WorkspacePanel({ open, onClose, conversationId, networkPolicy, onCount }: { open: boolean; onClose: () => void; conversationId: string; networkPolicy: string; onCount?: (count: number) => void }) {
   const [tab, setTab] = useState<Tab>("Files");
@@ -21,6 +25,9 @@ export function WorkspacePanel({ open, onClose, conversationId, networkPolicy, o
   const [fullLogs, setFullLogs] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [nonce, setNonce] = useState(0);
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState<string[]>([]);
+  const [commitNonce, setCommitNonce] = useState(0);
   useEffect(() => {
     if (!open || !conversationId) return;
     let active = true;
@@ -42,7 +49,13 @@ export function WorkspacePanel({ open, onClose, conversationId, networkPolicy, o
     return () => { active = false; if (poll) window.clearInterval(poll); };
   }, [open, conversationId, nonce, tab, onCount]);
   const files = useMemo(() => Object.entries(data?.manifest?.files ?? {}), [data]);
-  const changed = files.filter(([, file]) => ["modified", "added", "deleted"].includes(file.state ?? "")).length;
+  const changed = files.filter(([, file]) => isChangeState(file.state)).length;
+  const changes = useMemo(() => files.flatMap(([name, item]) => name.startsWith("project/") && isChangeState(item.state) ? [{ path: name.slice("project/".length), status: item.state }] : []), [files]);
+  const needle = query.trim().toLowerCase();
+  const matches = (value: string) => !needle || value.toLowerCase().includes(needle);
+  const visibleChanges = changes.filter((change) => matches(change.path));
+  const committable = changes.filter((change) => change.status !== "deleted" && selected.includes(change.path));
+  const toggleSelected = (relative: string) => setSelected((prior) => prior.includes(relative) ? prior.filter((item) => item !== relative) : [...prior, relative]);
   const diskBytes = Object.values(data?.trees ?? {}).flat().reduce((sum, file) => sum + file.size, 0);
   if (!open) return null;
   const openDiff = async (projectRelative: string) => {
@@ -81,10 +94,47 @@ export function WorkspacePanel({ open, onClose, conversationId, networkPolicy, o
         <button type="button" onClick={onClose} aria-label="Close workspace" className="rounded-md p-1.5 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"><X className="h-4 w-4" /></button>
       </header>
       <nav className="flex shrink-0 gap-1 border-b border-zinc-200 px-2 py-2 dark:border-white/[0.06]">{(["Files", "Changes", "Terminal", "System"] as Tab[]).map((name) => <button key={name} onClick={() => setTab(name)} className={`rounded-lg px-2.5 py-1.5 text-[11px] font-medium ${tab === name ? "bg-zinc-900 text-white dark:bg-white dark:text-zinc-900" : "text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"}`}>{name}</button>)}</nav>
+      {(tab === "Files" || tab === "Changes") && (
+        <div className="shrink-0 border-b border-zinc-200 px-3 py-2 dark:border-white/[0.06]">
+          <label className="flex items-center gap-2 rounded-lg border border-zinc-200 px-2.5 py-1.5 focus-within:border-zinc-400 dark:border-white/[0.08] dark:focus-within:border-white/20">
+            <Search className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search files" aria-label="Search workspace files" className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-zinc-400" />
+            {query && <button type="button" onClick={() => setQuery("")} aria-label="Clear search" className="text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200"><X className="h-3.5 w-3.5" /></button>}
+          </label>
+        </div>
+      )}
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
         {error && <div className="mb-3 flex gap-2 rounded-lg bg-rose-50 p-2.5 text-xs text-rose-700 dark:bg-rose-950/30 dark:text-rose-300"><AlertCircle className="h-4 w-4 shrink-0" />{error}</div>}
-        {tab === "Files" && <div className="space-y-4">{([ ["Project", "project"], ["Original Copies", "input_copies"], ["Exports", "exports"] ] as const).map(([label, key]) => <section key={key}><h3 className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">{label}</h3>{data?.trees?.[key]?.length ? <ul className="space-y-0.5">{data.trees[key].map((file) => <li key={file.path} className="truncate rounded px-2 py-1.5 font-mono text-[11px] text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800" title={`${file.path} · ${file.size} bytes`}>{file.path}</li>)}</ul> : <p className="px-2 text-[11px] text-zinc-400">No files</p>}</section>)}</div>}
-        {tab === "Changes" && <div className="space-y-2">{files.filter(([name, item]) => name.startsWith("project/") && ["modified", "added", "deleted"].includes(item.state ?? "")).map(([name, item]) => { const relative = name.slice("project/".length); return <button key={name} onClick={() => void openDiff(relative)} className="flex w-full items-center gap-2 rounded-lg border border-zinc-200 px-2.5 py-2 text-left hover:bg-zinc-50 dark:border-white/[0.06] dark:hover:bg-zinc-800/60"><span className="min-w-0 flex-1 truncate font-mono text-[11px]">{relative}</span><span className="text-[10px] capitalize text-amber-600">{item.state}</span></button>; })}{selectedDiff && <DiffCard artifact={selectedDiff} conversationId={conversationId} />}{!changed && <p className="text-xs text-zinc-500">No changed files.</p>}</div>}
+        {tab === "Files" && <div className="space-y-4">{([ ["Project", "project"], ["Original Copies", "input_copies"], ["Exports", "exports"] ] as const).map(([label, key]) => <section key={key}><h3 className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">{label}</h3>{data?.trees?.[key]?.some((file) => matches(file.path)) ? <ul className="space-y-0.5">{data.trees[key].filter((file) => matches(file.path)).map((file) => { const state = key === "project" ? data.manifest?.files?.[`project/${file.path}`]?.state : undefined; return <li key={file.path} className="flex items-center gap-2 rounded px-2 py-1.5 font-mono text-[11px] text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800" title={`${file.path} · ${file.size} bytes`}><span className="min-w-0 flex-1 truncate">{file.path}</span>{isChangeState(state) && <FileStatusBadge status={state} />}</li>; })}</ul> : <p className="px-2 text-[11px] text-zinc-400">{needle && data?.trees?.[key]?.length ? "No matches" : "No files"}</p>}</section>)}</div>}
+        {tab === "Changes" && (
+          <div className="space-y-2">
+            {changes.length > 0 && (
+              <div className="flex items-center gap-2 px-1 text-[11px] text-zinc-500">
+                <span className="flex-1">{changes.length} changed · {selected.length} selected</span>
+                <button type="button" onClick={() => setSelected(selected.length ? [] : changes.filter((change) => change.status !== "deleted").map((change) => change.path))} className="font-medium hover:text-zinc-800 dark:hover:text-zinc-200">{selected.length ? "Clear" : "Select all"}</button>
+              </div>
+            )}
+            {visibleChanges.map((change) => (
+              <div key={change.path} className="flex items-center gap-2 rounded-lg border border-zinc-200 px-2.5 py-2 hover:bg-zinc-50 dark:border-white/[0.06] dark:hover:bg-zinc-800/60">
+                <input
+                  type="checkbox"
+                  aria-label={`Select ${change.path} for commit`}
+                  checked={selected.includes(change.path)}
+                  disabled={change.status === "deleted"}
+                  title={change.status === "deleted" ? "Deleted files cannot be committed from the workspace" : undefined}
+                  onChange={() => toggleSelected(change.path)}
+                  className="accent-violet-500"
+                />
+                <FileStatusBadge status={change.status} />
+                <button type="button" onClick={() => void openDiff(change.path)} className="min-w-0 flex-1 truncate text-left font-mono text-[11px]">{change.path}</button>
+              </div>
+            ))}
+            {needle && changes.length > 0 && !visibleChanges.length && <p className="text-xs text-zinc-500">No changed files match “{query.trim()}”.</p>}
+            {changes.length > 0 && <WorkspaceCommit key={`${commitNonce}:${committable.map((change) => change.path).join("|")}`} conversationId={conversationId} files={committable} onClose={() => { setSelected([]); setCommitNonce((value) => value + 1); }} />}
+            {selectedDiff && <DiffCard artifact={selectedDiff} conversationId={conversationId} />}
+            {!changed && <p className="text-xs text-zinc-500">No changed files.</p>}
+          </div>
+        )}
         {tab === "Terminal" && <div className="overflow-hidden rounded-xl border border-zinc-800 bg-[#0b0d10] text-zinc-200"><div className="flex items-center gap-2 border-b border-white/[0.08] px-3 py-2 text-[10px] font-medium uppercase tracking-wider text-zinc-500"><Terminal className="h-3.5 w-3.5" />Recent terminal activity <span className="ml-auto normal-case tracking-normal">Auto refresh</span></div>{data?.recentLogs?.length ? <div className="divide-y divide-white/[0.06]">{data.recentLogs.map((item) => <details key={item.path} className="group" onToggle={(event) => {
           if (!(event.currentTarget as HTMLDetailsElement).open || fullLogs[item.path]) return;
           void fetch(`/api/workspace?conversationId=${encodeURIComponent(conversationId)}&log=${encodeURIComponent(item.path)}`, { cache: "no-store" }).then(async (response) => {

@@ -1,27 +1,8 @@
 import { NextResponse } from "next/server";
 import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { getSessionUser } from "@/lib/auth/session";
 import { isHostPcOwner } from "@/lib/pc-bridge";
-
-const CFG_PATH = path.join(os.homedir(), ".hina_github.json");
-
-type GithubCfg = {
-  botName: string;
-  username: string;
-  email: string;
-  coAuthor: string;
-  token?: string;
-};
-
-function readCfg(): GithubCfg {
-  try {
-    return JSON.parse(fs.readFileSync(CFG_PATH, "utf-8"));
-  } catch {
-    return { botName: "Dione", username: "", email: "", coAuthor: "" };
-  }
-}
+import { GITHUB_IDENTITY_PATH as CFG_PATH, readGithubIdentity as readCfg, type GithubIdentity as GithubCfg } from "@/lib/github-identity";
 
 /** The bot identity file is machine-wide, so only the configured host owner may change it when one is set. */
 function canWriteHostConfig(userId: number) {

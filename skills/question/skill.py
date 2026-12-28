@@ -74,7 +74,11 @@ def ask_user(question: str, choices: list[str] | None = None, allow_free_text: b
             },
         ])
 
-    response = jsx({"type": "section", "children": children}, title="Dione has a question")
+    response = jsx(
+        {"type": "section", "children": children},
+        title="Dione has a question",
+        form={"question": question, "choices": normalized_choices, "allowFreeText": allow_free_text},
+    )
     fields = response.get("fields", {}) if isinstance(response, dict) else {}
     action = response.get("action", "") if isinstance(response, dict) else ""
     answer = fields.get("answer", "").strip() if isinstance(fields, dict) and isinstance(fields.get("answer"), str) else ""

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth/session";
 import { getSettings } from "@/lib/setting/settings";
 import { classifyCommandRisk, normalizeRoots, runApprovedHostCmd, runReadOnlyCmd } from "@/lib/pc-bridge";
+import { protectedPushViolation } from "@/lib/git-guard";
 
 async function getRoots(userId: number) {
   const s = await Promise.resolve(getSettings(userId));
@@ -17,6 +18,8 @@ export async function POST(request: Request) {
   const body = (await request.json().catch(() => ({}))) as { command?: string; cwd?: string; approved?: boolean };
   const command = String(body.command || "").trim();
   if (!command) return NextResponse.json({ ok: false, error: "Empty command." }, { status: 400 });
+  const pushViolation = protectedPushViolation(command);
+  if (pushViolation) return NextResponse.json({ ok: false, error: pushViolation }, { status: 403 });
 
   const info = classifyCommandRisk(command);
   if (info.risk !== "low" && body.approved !== true) {
