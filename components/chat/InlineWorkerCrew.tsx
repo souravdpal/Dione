@@ -37,6 +37,45 @@ export function visibleToolEntries(feed: ChatActivityFeedItem[] | undefined) {
 }
 
 const prettyTool = (name: string) => name.replace(/^skill_/, "").replace(/_/g, " ").replace(/\s+/g, " ").trim();
+const clip = (text: string, max = 90) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
+function workerDoing(run: ChatSubagentRun) {
+  if (run.status === "pending") return "waiting for a free spot";
+  if (run.status === "error") return run.error ? `stopped: ${clip(run.error, 70)}` : "didn't finish";
+  if (run.status === "done") {
+    const back = [...(run.handoffs ?? [])].reverse().find((handoff) => handoff.to === "dione")?.text;
+    return back ? `back: ${back}` : "back";
+  }
+  if (run.activity === "backoff") return "waiting out a rate limit";
+  if (run.activity === "fallback") return "on the fallback model";
+  if (run.tool) return `using ${prettyTool(run.tool)}`;
+  const line = (run.progress?.at(-1) ?? "starting").replace(/\.$/, "");
+  return line.charAt(0).toLowerCase() + line.slice(1);
+}
+
+/** What Dione says about her workers, built only from their real events. */
+export function dioneSays(runs: ChatSubagentRun[], live: boolean, writing: boolean): string {
+  const name = (run: ChatSubagentRun) => ROLE_META[run.role]?.label ?? run.role;
+  const running = runs.filter((run) => run.status === "running");
+  const pending = runs.filter((run) => run.status === "pending");
+  if (live && running.length === 0 && pending.length === runs.length) {
+    return `I'm sending out ${runs.map(name).join(", ")}.`;
+  }
+  if (live && running.length) {
+    const lines = running.map((run) => `${name(run)} is ${workerDoing(run)}`);
+    const wait = pending.length ? ` ${pending.map(name).join(" and ")} ${pending.length === 1 ? "goes" : "go"} next.` : "";
+    return `${lines.join(". ")}.${wait}`;
+  }
+  if (live) return writing ? "They're back. I'm writing the answer from what they found." : "They're back. I'm reading what they found.";
+  const failed = runs.filter((run) => run.status === "error");
+  const issues = runs.reduce((count, run) => count + (run.issues?.length ?? 0), 0);
+  const back = runs.filter((run) => run.status === "done").map(name);
+  if (failed.length && !back.length) return `${failed.map(name).join(" and ")} didn't finish.`;
+  let text = back.length ? `${back.join(", ")} came back.` : "The workers finished.";
+  if (failed.length) text += ` ${failed.map(name).join(" and ")} didn't finish.`;
+  if (issues) text += ` ${issues} ${issues === 1 ? "issue" : "issues"} flagged.`;
+  return text;
+}
 const seconds = (ms: number) => (ms >= 60_000 ? `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s` : `${Math.max(0, Math.round(ms / 1000))}s`);
 
 function useTicker(enabled: boolean) {
@@ -99,7 +138,7 @@ function WorkerLane({ run, index, live, now, hub }: { run: ChatSubagentRun; inde
 
   return (
     <li
-      className={`worker-lane relative pl-9 ${live ? "worker-lane-spawn" : ""}`}
+      className={`worker-lane relative ${live ? "worker-lane-spawn" : ""}`}
       data-status={run.status}
       style={{ ["--c" as string]: color, ["--i" as string]: index }}
     >
@@ -177,7 +216,7 @@ function WorkerLane({ run, index, live, now, hub }: { run: ChatSubagentRun; inde
   );
 }
 
-function WorkerStage({ messageId, runs, live, writing, defaultOpen }: { messageId: string; runs: ChatSubagentRun[]; live: boolean; writing: boolean; defaultOpen: boolean }) {
+function WorkerStage({ messageId, runs, live, writing, defaultOpen, onOpenActions }: { messageId: string; runs: ChatSubagentRun[]; live: boolean; writing: boolean; defaultOpen: boolean; onOpenActions?: () => void }) {
   const [openOverride, setOpenOverride] = useState<boolean | null>(null);
   const open = openOverride ?? (live || defaultOpen);
   const hub = useRef<HTMLSpanElement | null>(null);
@@ -188,53 +227,61 @@ function WorkerStage({ messageId, runs, live, writing, defaultOpen }: { messageI
   const now = useTicker(live && running > 0);
   const total = runs.reduce((max, run) => Math.max(max, run.elapsedMs ?? 0), 0);
 
-  const phase = running
-    ? `has ${running} ${running === 1 ? "worker" : "workers"} on it${queued ? ` · ${queued} queued` : ""}`
-    : queued && live
-      ? "is splitting up the work"
-      : live
-        ? writing ? "is writing the answer" : "is reading their results"
-        : `got ${done.length} of ${runs.length} results back${total ? ` · ${seconds(total)}` : ""}`;
-  const hubState: AvatarState = running || (queued && live) ? "tool" : live ? (writing ? "streaming" : "thinking") : "idle";
+  const speech = dioneSays(runs, live, writing);
+  const hubState: AvatarState = running || (queued && live) ? "tool" : live ? (writing ? "streaming" : "thinking") : failed ? "idle" : "happy";
+  const roster = (
+    <span className="mt-1 flex flex-wrap items-center gap-1">
+      {runs.map((run) => {
+        const meta = ROLE_META[run.role] ?? ROLE_META.researcher;
+        const settled = run.status === "done" || run.status === "error";
+        return (
+          <span
+            key={run.id}
+            className={`inline-flex items-center gap-1 rounded-full px-1.5 py-px text-[10px] font-medium ${settled && live ? "worker-chip-pop" : ""}`}
+            style={{ color: run.status === "error" ? "#fb7185" : meta.color, backgroundColor: `${run.status === "error" ? "#fb7185" : meta.color}${settled ? "22" : "10"}`, opacity: run.status === "pending" ? 0.55 : 1 }}
+          >
+            {meta.label}
+            {run.status === "done" && <Check className="h-2.5 w-2.5" strokeWidth={3} />}
+            {run.status === "error" && <X className="h-2.5 w-2.5" strokeWidth={3} />}
+            {run.status === "running" && <span className="worker-tool-dot h-1 w-1 rounded-full" style={{ backgroundColor: meta.color }} />}
+          </span>
+        );
+      })}
+      {failed > 0 && !live && <span className="text-[10px] text-rose-400">{failed} didn&apos;t finish</span>}
+      {!live && total > 0 && <span className="text-[10px] text-zinc-500">{seconds(total)}</span>}
+    </span>
+  );
 
   return (
     <section id={`dione-stage-${messageId}`} aria-label="Dione's workers" className="worker-stage relative mb-3 max-w-[660px] scroll-mt-24">
-      <button
-        type="button"
-        onClick={() => setOpenOverride(!open)}
-        aria-expanded={open}
-        className="flex w-full min-w-0 items-center gap-2.5 rounded-xl text-left"
-      >
-        <span ref={hub} id={`dione-hub-${messageId}`} className={`worker-hub relative grid h-9 w-9 shrink-0 place-items-center ${live ? "worker-hub-arrive" : ""}`}>
-          <DioneAvatar state={hubState} size={34} animated={live} alive={false} />
+      <div className="flex w-full min-w-0 items-start gap-2.5">
+        <button
+          type="button"
+          onClick={() => (onOpenActions ? onOpenActions() : setOpenOverride(!open))}
+          aria-label={onOpenActions ? "Open Dione's actions" : open ? "Hide the workers" : "Show the workers"}
+          className={`worker-hub relative mt-0.5 grid h-12 w-12 shrink-0 place-items-center rounded-full ${live ? "worker-hub-arrive" : ""}`}
+        >
+          <span ref={hub} id={`dione-hub-${messageId}`} className="grid place-items-center">
+            <DioneAvatar state={hubState} size={46} animated={live} alive={false} />
+          </span>
           {live && done.length > 0 && <span key={done.length} aria-hidden="true" className="worker-hub-catch absolute inset-0 rounded-full" />}
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block text-[12.5px] text-zinc-700 dark:text-zinc-200">
-            <span className="font-semibold text-zinc-900 dark:text-white">Dione</span> <span className={live && !running ? "thinking-shimmer" : ""}>{phase}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setOpenOverride(!open)}
+          aria-expanded={open}
+          className="min-w-0 flex-1 rounded-xl text-left"
+        >
+          <span className="worker-speech relative block rounded-2xl rounded-tl-md border border-violet-300/20 bg-violet-500/[.06] px-3 py-2">
+            <span className="block text-[11px] font-semibold text-violet-200">Dione</span>
+            <span key={speech} className="worker-line-in mt-0.5 block text-[12.5px] leading-snug text-zinc-700 dark:text-zinc-100">{speech}</span>
           </span>
-          <span className="mt-0.5 flex flex-wrap items-center gap-1">
-            {runs.map((run) => {
-              const meta = ROLE_META[run.role] ?? ROLE_META.researcher;
-              const settled = run.status === "done" || run.status === "error";
-              return (
-                <span
-                  key={run.id}
-                  className={`inline-flex items-center gap-1 rounded-full px-1.5 py-px text-[10px] font-medium ${settled && live ? "worker-chip-pop" : ""}`}
-                  style={{ color: run.status === "error" ? "#fb7185" : meta.color, backgroundColor: `${run.status === "error" ? "#fb7185" : meta.color}${settled ? "22" : "10"}`, opacity: run.status === "pending" ? 0.55 : 1 }}
-                >
-                  {meta.label}
-                  {run.status === "done" && <Check className="h-2.5 w-2.5" strokeWidth={3} />}
-                  {run.status === "error" && <X className="h-2.5 w-2.5" strokeWidth={3} />}
-                  {run.status === "running" && <span className="worker-tool-dot h-1 w-1 rounded-full" style={{ backgroundColor: meta.color }} />}
-                </span>
-              );
-            })}
-            {failed > 0 && !live && <span className="text-[10px] text-rose-400">{failed} didn&apos;t finish</span>}
-          </span>
-        </span>
-        <ChevronDown className={`h-4 w-4 shrink-0 text-zinc-500 transition-transform ${open ? "rotate-180" : ""}`} />
-      </button>
+          {roster}
+        </button>
+        <button type="button" onClick={() => setOpenOverride(!open)} aria-label={open ? "Hide the workers" : "Show the workers"} className="mt-2 shrink-0 rounded-md p-1 text-zinc-500 hover:text-zinc-200">
+          <ChevronDown className={`h-4 w-4 transition-transform ${open ? "rotate-180" : ""}`} />
+        </button>
+      </div>
 
       {open && (
         <ol className="worker-lanes relative mt-2 space-y-2">
@@ -325,7 +372,7 @@ function ToolRuns({ entries, live }: { entries: ChatActivityFeedItem[]; live: bo
  * Live view of the work behind one reply: Dione's subagent workers as parallel lanes
  * (spawned from her hub, handing results back to it) and the tools she ran herself.
  */
-export function InlineWorkerCrew({ messageId, runs, feed, live, writing, defaultOpen }: {
+export function InlineWorkerCrew({ messageId, runs, feed, live, writing, defaultOpen, onOpenActions }: {
   messageId: string;
   runs?: ChatSubagentRun[];
   feed?: ChatActivityFeedItem[];
@@ -335,12 +382,14 @@ export function InlineWorkerCrew({ messageId, runs, feed, live, writing, default
   writing: boolean;
   /** Expand finished stages, e.g. on the latest reply. */
   defaultOpen: boolean;
+  /** Clicking Dione's hub opens her actions (Stop, Jump, fixes). */
+  onOpenActions?: () => void;
 }) {
   const tools = visibleToolEntries(feed);
   if (!runs?.length && !tools.length) return null;
   return (
     <>
-      {Boolean(runs?.length) && <WorkerStage messageId={messageId} runs={runs!} live={live} writing={writing} defaultOpen={defaultOpen} />}
+      {Boolean(runs?.length) && <WorkerStage messageId={messageId} runs={runs!} live={live} writing={writing} defaultOpen={defaultOpen} onOpenActions={onOpenActions} />}
       {tools.length > 0 && <ToolRuns entries={tools} live={live} />}
     </>
   );

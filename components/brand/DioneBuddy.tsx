@@ -128,6 +128,8 @@ export function DioneBuddy({
   panelTop,
   badge,
   away,
+  companion = false,
+  onActivate,
 }: {
   context: HelpContext;
   nudge?: BuddyNudge | null;
@@ -150,6 +152,9 @@ export function DioneBuddy({
   badge?: { count: number; tone: "work" | "alert" } | null;
   /** While set, Dione flies into the element with this id and a pill offers to jump there. */
   away?: { targetId: string; label: string } | null;
+  /** Chat presence: no ask panel. A click runs `onActivate` (open actions) instead. */
+  companion?: boolean;
+  onActivate?: () => void;
 }) {
   const place = DOCKS[dock];
   const hiddenSnapshot = useSyncExternalStore(subscribeHidden, readHidden, () => null);
@@ -188,10 +193,10 @@ export function DioneBuddy({
 
   const hasNudge = Boolean(nudge);
   useEffect(() => {
-    if (!mounted || hidden || open || !topic || hasNudge) return;
+    if (companion || !mounted || hidden || open || !topic || hasNudge) return;
     const timer = window.setTimeout(() => showBubble(`${context.page}:${topic.id}`, topic.hint, topic.starters[0]), 2200);
     return () => window.clearTimeout(timer);
-  }, [mounted, hidden, open, topic, hasNudge, context.page, showBubble]);
+  }, [companion, mounted, hidden, open, topic, hasNudge, context.page, showBubble]);
 
   useEffect(() => {
     if (!nudge || !mounted || hidden || open) return;
@@ -280,11 +285,16 @@ export function DioneBuddy({
   }, [busy, entries, typeOut, celebrate, localOnly]);
 
   const openPanel = useCallback((question?: string) => {
+    if (companion) {
+      setBubble(null);
+      onActivate?.();
+      return;
+    }
     setOpen(true);
     setBubble(null);
     if (question) void ask(question);
     else if (!panelTop) window.setTimeout(() => inputRef.current?.focus(), 60);
-  }, [ask, panelTop]);
+  }, [ask, companion, onActivate, panelTop]);
 
   const awayTarget = away?.targetId ?? null;
   // Fly the orb into the target (and back) with WAAPI so the trip stays on the compositor.
@@ -368,7 +378,7 @@ export function DioneBuddy({
       style={movable && (offset.x || offset.y) ? { transform: `translate(${offset.x}px, ${offset.y}px)` } : undefined}
       className={`dione-buddy-dock pointer-events-none fixed ${place.wrap} z-40 flex flex-col items-end gap-2.5`}
     >
-      {open && (
+      {open && !companion && (
         <section
           role="dialog"
           aria-label="Ask Dione"
@@ -508,7 +518,7 @@ export function DioneBuddy({
 
       <div
         ref={orbRef}
-        title={movable ? "Ask Dione (drag to move her)" : "Ask Dione for help"}
+        title={companion ? "Dione's actions (drag to move her)" : movable ? "Ask Dione (drag to move her)" : "Ask Dione for help"}
         onPointerDown={movable ? (event) => {
           dragRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, startX: offset.x, startY: offset.y, moved: false };
         } : undefined}
@@ -539,7 +549,7 @@ export function DioneBuddy({
         <span className="dione-buddy-orb relative z-10 transition-transform duration-300 group-hover:scale-105 group-active:scale-95">
           <DioneAvatar state={open ? avatarState : mood && mood !== "idle" ? mood : shownBubble ? "listening" : happy ? "happy" : "idle"} size={place.orb} alive />
         </span>
-        <button type="button" onClick={() => (open ? setOpen(false) : openPanel())} aria-label={open ? "Close Dione" : "Ask Dione for help"} aria-expanded={open} className="absolute inset-0 z-20 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-violet-400" />
+        <button type="button" onClick={() => (open ? setOpen(false) : openPanel())} aria-label={companion ? "Open Dione's actions" : open ? "Close Dione" : "Ask Dione for help"} aria-expanded={companion ? undefined : open} className="absolute inset-0 z-20 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-violet-400" />
         {badge && badge.count > 0 && !open && !away && (
           <span aria-label={badge.tone === "alert" ? `${badge.count} things to look at` : `${badge.count} running`} className={`pointer-events-none absolute right-0.5 top-0.5 z-30 grid h-5 min-w-5 place-items-center rounded-full px-1 text-[10px] font-bold tabular-nums shadow-lg ring-2 ring-[#0c0b14] ${badge.tone === "alert" ? "bg-amber-400 text-amber-950" : "bg-violet-400 text-violet-950"}`}>
             {badge.count}

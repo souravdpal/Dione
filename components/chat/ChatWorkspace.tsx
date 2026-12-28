@@ -34,7 +34,6 @@ import { DioneBuddy, type BuddyNudge } from "@/components/brand/DioneBuddy";
 import { toolKind, visibleToolEntries } from "./InlineWorkerCrew";
 import { BuddyNowPanel } from "./BuddyNowPanel";
 import type { AvatarState } from "@/components/brand/DioneAvatar";
-import type { HelpContext } from "@/interface/assistant";
 import { reviewReply, type BuddyAction } from "./buddy-reactions";
 import { applySubagentEvent, isSubagentEvent, settleSubagentRuns } from "@/lib/ai/agents/runs";
 import { downloadChatMarkdown } from "@/lib/export-chat";
@@ -1440,23 +1439,15 @@ export function ChatWorkspace() {
       else void submitQuery("Continue from where your last reply stopped.");
     } else if (action.prompt) void submitQuery(action.prompt);
   };
-  const activeModeLabel = CHAT_MODES.find((mode) => mode.id === activeSession.mode)?.label ?? activeSession.mode;
-  const buddyContext: HelpContext = {
-    page: "chat",
-    topic: "chat",
-    facts: [
-      `Mode: ${activeModeLabel}`,
-      `Chat title: ${activeSession.title || "New chat"}`,
-      `${visibleMessages.length} message${visibleMessages.length === 1 ? "" : "s"} so far`,
-      isTurnActive ? "Dione is writing a reply right now" : "Waiting for the user's next message",
-      ...(workspaceOpen ? ["The coding workspace panel is open"] : []),
-    ],
-    actions: [{ id: "settings", label: "Settings" }],
-    conversation: visibleMessages
-      .slice(-6)
-      .filter((message) => message.content.trim())
-      .map((message) => ({ role: message.role === "user" ? "user" as const : "assistant" as const, content: message.content })),
-  };
+  const [dioneActions, setDioneActions] = useState(false);
+  useEffect(() => {
+    if (!dioneActions) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setDioneActions(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [dioneActions]);
 
   return (
     <div className="flex h-dvh min-h-0 w-full overflow-hidden bg-zinc-50 text-zinc-900 dark:bg-[#07070c] dark:text-zinc-100">
@@ -1731,6 +1722,7 @@ export function ChatWorkspace() {
                     userPrompt={userPrompt}
                     isStreaming={isStreaming}
                     showAssistantIdentity={isLastAssistant}
+                    onOpenActions={isLastAssistant ? () => setDioneActions(true) : undefined}
                     interactiveActive={isLastAssistant && isWaitingForResponse && msg.content !== "Stopped by you."}
                     externalOpenRequest={visionOpenRequest}
                     onVisionFollowup={(prompt) => submitQuery(prompt)}
@@ -1777,40 +1769,56 @@ export function ChatWorkspace() {
       <PcExplorerModal open={pcOpen} onClose={() => setPcOpen(false)} onAskAbout={(prompt) => setInput(prompt)} />
 
       <DioneBuddy
+        companion
         dock={workspaceOpen ? "chat-workspace" : "chat"}
         movable
         away={buddyAway}
         badge={buddyBadge}
-        panelTop={(close) => (
-          <BuddyNowPanel
-            conversationId={activeSession.id}
-            message={lastAssistant}
-            turnActive={isTurnActive}
-            review={lastReview}
-            onStop={handleStopStreaming}
-            onJump={(id) => {
-              close();
-              document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "center" });
-            }}
-            onAction={(action) => {
-              close();
-              runBuddyAction(action);
-            }}
-            onOpenTerminal={() => {
-              close();
-              setWorkspaceOpen(true);
-              setWorkspaceTabRequest((prev) => ({ tab: "terminal", nonce: (prev?.nonce ?? 0) + 1 }));
-            }}
-          />
-        )}
-        context={buddyContext}
+        context={{ page: "chat", facts: [] }}
         mood={buddyMood}
         moodLabel={buddyMoodLabel}
         nudge={buddyComment}
-        greeting="I keep watch over this chat: what's running, anything that went wrong in a reply, and quick next steps. You can also ask me about the conversation."
-        placeholder="Ask me about this chat…"
-        onAction={(id) => { if (id === "settings") router.push("/settings"); }}
+        onActivate={() => setDioneActions((open) => !open)}
       />
+
+      {dioneActions && (
+        <div className="pointer-events-none fixed inset-0 z-40">
+          <button type="button" aria-label="Close Dione's actions" className="pointer-events-auto absolute inset-0 bg-black/20" onClick={() => setDioneActions(false)} />
+          <section
+            role="dialog"
+            aria-label="Dione's actions"
+            className={`dione-buddy-panel pointer-events-auto absolute ${workspaceOpen ? "right-3 sm:right-[380px]" : "right-3 sm:right-6"} bottom-[5.75rem] sm:bottom-20 flex max-h-[min(520px,70dvh)] w-[min(360px,calc(100vw-24px))] flex-col overflow-hidden rounded-3xl border border-violet-300/20 bg-[#0c0b14]/95 shadow-[0_30px_80px_-20px_rgba(124,58,237,.55)] backdrop-blur-2xl`}
+          >
+            <header className="flex items-center gap-2.5 border-b border-white/10 px-3.5 py-2.5">
+              <span className="text-sm font-semibold text-white">Dione</span>
+              <span className="min-w-0 flex-1 truncate text-[11px] text-violet-200/80">{isTurnActive ? "What's running" : "What I noticed"}</span>
+              <button type="button" onClick={() => setDioneActions(false)} aria-label="Close" className="rounded-lg px-1.5 py-0.5 text-zinc-400 hover:bg-white/10 hover:text-white">×</button>
+            </header>
+            <div className="overflow-y-auto px-3.5 py-3">
+              <BuddyNowPanel
+                conversationId={activeSession.id}
+                message={lastAssistant}
+                turnActive={isTurnActive}
+                review={lastReview}
+                onStop={handleStopStreaming}
+                onJump={(id) => {
+                  setDioneActions(false);
+                  document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "center" });
+                }}
+                onAction={(action) => {
+                  setDioneActions(false);
+                  runBuddyAction(action);
+                }}
+                onOpenTerminal={() => {
+                  setDioneActions(false);
+                  setWorkspaceOpen(true);
+                  setWorkspaceTabRequest((prev) => ({ tab: "terminal", nonce: (prev?.nonce ?? 0) + 1 }));
+                }}
+              />
+            </div>
+          </section>
+        </div>
+      )}
 
       {pinnedMedia && pinnedMedia.sessionId !== activeSessionId && (
         <div className="fixed bottom-20 right-4 z-40 w-[min(360px,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-white/15 bg-[#0b0b12]/95 shadow-2xl backdrop-blur-xl">

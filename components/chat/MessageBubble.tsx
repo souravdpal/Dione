@@ -21,6 +21,7 @@ interface MessageBubbleProps {
   conversationId?: string;
   isStreaming?: boolean;
   showAssistantIdentity?: boolean;
+  onOpenActions?: () => void;
   interactiveActive?: boolean;
   onRegenerate?: () => void;
   onContinue?: () => void;
@@ -72,6 +73,7 @@ function MessageBubbleView({
   conversationId,
   isStreaming = false,
   showAssistantIdentity = false,
+  onOpenActions,
   interactiveActive = false,
   onRegenerate,
   onContinue,
@@ -382,6 +384,7 @@ function MessageBubbleView({
           live={isStreaming || Boolean(message.activityStatus)}
           writing={Boolean(message.content.trim())}
           defaultOpen={showAssistantIdentity}
+          onOpenActions={showAssistantIdentity ? onOpenActions : undefined}
         />
 
         {/* Rich message card — only rendered once text or skill artifacts exist */}
@@ -520,8 +523,8 @@ function formatFileSize(size?: number) {
   return `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-type CallbackKey = "onRegenerate" | "onContinue" | "onEdit" | "onVisionFollowup" | "onChessMove" | "onChessSettingsChange" | "onChessNewGame";
-const CALLBACK_KEYS: CallbackKey[] = ["onRegenerate", "onContinue", "onEdit", "onVisionFollowup", "onChessMove", "onChessSettingsChange", "onChessNewGame"];
+type CallbackKey = "onRegenerate" | "onContinue" | "onEdit" | "onVisionFollowup" | "onChessMove" | "onChessSettingsChange" | "onChessNewGame" | "onOpenActions";
+const CALLBACK_KEYS: CallbackKey[] = ["onRegenerate", "onContinue", "onEdit", "onVisionFollowup", "onChessMove", "onChessSettingsChange", "onChessNewGame", "onOpenActions"];
 
 /** Re-render a message only when its data changes; callback identity is ignored because the wrapper forwards to the latest ones. */
 const MemoMessageBubble = memo(MessageBubbleView, (prev, next) => {
