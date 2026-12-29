@@ -62,6 +62,7 @@ const STOP = new Set([
   "the", "a", "an", "of", "for", "and", "in", "on", "her", "his", "their", "them", "she", "he", "they",
   "it", "me", "my", "our", "with", "from", "at", "is", "are", "was", "were", "to", "now", "some", "more",
   "like", "similar", "one", "ones", "first", "second", "third", "fourth", "fifth", "sixth", "seventh",
+  "better", "worse",
   "eighth", "ninth", "tenth", "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth",
   "sixteenth", "seventeenth", "eighteenth", "nineteenth", "twentieth", "last", "final", "same",
   "different", "another", "these", "those", "this", "that", "please", "very", "really", "best", "high",
@@ -187,6 +188,7 @@ export function extractOrdinalIndex(request: string, resultCount = 0): number | 
 
 export function extractSubject(text: string) {
   const cleaned = text
+    .replace(/^\s*(?:yes|yeah|yep|sure)\b[\s\S]{0,100}?\b(?:i want|i need|looking for)\b/i, " ")
     .replace(/\b(?:without|exclude|excluding|except|no)\b[^,.;!?]*/gi, " ")
     .replace(REQUEST_WORDS, " ")
     .replace(/\b(?:more like|similar to|the same as|same vibe as|same style as|from the|from that|in that|in the style of|in a|in an|like the|like this|like that|like)\b/gi, " ")
@@ -196,7 +198,7 @@ export function extractSubject(text: string) {
     .replace(/\b\d{1,3}(?:st|nd|rd|th)\b/gi, " ")
     .replace(/\b\d{1,3}\b(?!\s*[x×]\s*\d)/gi, " ")
     .replace(/\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|last|final|one|ones|image|result|photo|picture|pic|pics|photos|pictures|images|set|gallery|collection|batch)\b/gi, " ")
-    .replace(/\b(?:professional|studio|candid|portrait|portraits|photoshoot|photo shoot|editorial|fashion|headshot|red carpet|event|premiere|lifestyle|close ?up|full body|smiling|black and white|monochrome|vintage|cinematic|official|natural|4k|hd|uhd|high resolution|high quality|vertical|horizontal|landscape|square|tall|wide|vibe|vibes|style|similar|same|casual|everyday|normal|real|simple|clothes|clothing|outfit|outfits|streetwear|daily wear|old hollywood|gothic|bohemian|country|formal|wearing|wear|dress|dressed|look|looks|beauty|beautiful|cute|pretty|gorgeous|handsome|stunning|lovely|adorable|hot|cool|nice|good|great|amazing|awesome|favorite|favourite|charm|charisma|appearance|aesthetic|mood|w+a+l+a?p+e?r?s?|wall?a?p+a?p*e*r*s?|wwallapers?|wallpaers?|backgrounds?|lockscreens?|desktop|mobile|phone)\b/gi, " ")
+    .replace(/\b(?:professional|studio|candid|portrait|portraits|photoshoot|photo shoot|editorial|fashion|headshot|red carpet|event|premiere|lifestyle|close ?up|full body|smiling|black and white|monochrome|vintage|cinematic|official|natural|4k|hd|uhd|high resolution|high quality|higher quality|clearer|sharper|better|worse|best|vertical|horizontal|landscape|square|tall|wide|vibe|vibes|style|similar|same|casual|everyday|normal|real|simple|clothes|clothing|outfit|outfits|streetwear|daily wear|old hollywood|gothic|bohemian|country|formal|wearing|wear|dress|dressed|look|looks|beauty|beautiful|cute|pretty|gorgeous|handsome|stunning|lovely|adorable|hot|cool|nice|good|great|amazing|awesome|favorite|favourite|charm|charisma|appearance|aesthetic|mood|w+a+l+a?p+e?r?s?|wall?a?p+a?p*e*r*s?|wwallapers?|wallpaers?|backgrounds?|lockscreens?|desktop|mobile|phone)\b/gi, " ")
     .replace(/\b(?:i|love|also|really|think|her|hers|she|him|his|he|them|their|theirs|they|it|its|this|that|these|those|just|only|me|you|my|your|the|of|and|or|but|with|for|from|to|in|on|at|by|as|an|a)\b/gi, " ")
     .replace(/[.,!?;:()[\]{}#"]/g, " ")
     .replace(/\s+/g, " ")
@@ -262,6 +264,7 @@ function detectAction(request: string, previous?: VisionSearchSession, targetInd
     || (PRONOUN_RE.test(lower) && !extractedSubject)
     || (!extractedSubject && chooseCategory(lower) !== "general")
     || (!extractedSubject && STYLE_TERMS.some((style) => lower.includes(style)))
+    || (!extractedSubject && /\b(?:better|best|worse|higher quality|clearer|sharper)\b/i.test(lower))
     || (PRONOUN_RE.test(lower) && /\b(?:clothes|clothing|outfits?|wearing|wear|looks?|style|casual|everyday|normal|streetwear|fashion|gothic|bohemian|country|vintage|formal)\b/i.test(lower))
   )) {
     return "refine";
@@ -271,7 +274,7 @@ function detectAction(request: string, previous?: VisionSearchSession, targetInd
 }
 
 export function isImageFollowup(request: string) {
-  return /\b(?:more|another|again|her|hers|she|him|his|he|their|them|those|these|same|different|professional|candid|portrait|photoshoot|photo shoot|editorial|like|similar|open|show|view|save|favorite|favourite|bookmark|hide|remove|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|casual|everyday|normal clothes|clothes|clothing|outfits?|streetwear|old hollywood|gothic|bohemian|country|\d{1,3}(?:st|nd|rd|th))\b|#\d{1,3}\b/i.test(request);
+  return /\b(?:more|another|again|better|best|worse|clearer|sharper|higher quality|her|hers|she|him|his|he|their|them|those|these|same|different|professional|candid|portrait|photoshoot|photo shoot|editorial|like|similar|open|show|view|save|favorite|favourite|bookmark|hide|remove|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|casual|everyday|normal clothes|clothes|clothing|outfits?|streetwear|old hollywood|gothic|bohemian|country|\d{1,3}(?:st|nd|rd|th))\b|#\d{1,3}\b/i.test(request);
 }
 
 export function understandImageRequest(
@@ -290,6 +293,9 @@ export function understandImageRequest(
   const foundCategory = chooseCategory(text);
   const extractedSubject = extractSubject(text);
   const hasPronoun = PRONOUN_RE.test(text);
+  const refersToEarlierImages = /\b(?:those|these|them|same)\b/i.test(text)
+    && /\b(?:images?|photos?|pictures?|pics?)\b/i.test(text);
+  const earlierImageSubject = refersToEarlierImages ? inferSubjectFromHistory(history) : "";
 
   let subject = "";
   let resolvedFromHistory = false;
@@ -297,6 +303,9 @@ export function understandImageRequest(
   if (action === "open_result" || action === "save_result" || action === "reject_result" || action === "paginate") {
     subject = previous?.spec.subject || extractedSubject;
     resolvedFromHistory = Boolean(previous?.spec.subject);
+  } else if (refersToEarlierImages && (previous?.spec.subject || earlierImageSubject)) {
+    subject = extractedSubject || previous?.spec.subject || earlierImageSubject;
+    resolvedFromHistory = !extractedSubject;
   } else if (action === "refine") {
     subject = extractedSubject || previous?.spec.subject || inferSubjectFromHistory(history);
     resolvedFromHistory = !extractedSubject && Boolean(subject);

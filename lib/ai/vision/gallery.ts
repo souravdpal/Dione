@@ -56,6 +56,13 @@ function summarizeProviderNames(statuses: VisionProviderStatus[], fallback = "Di
   return okNames.slice(0, 3).join(" + ");
 }
 
+function isLikelyGeneratedArtwork(result: VisionImageResult) {
+  const urlText = `${result.url} ${result.imageUrl}`.toLowerCase();
+  const sourceText = `${result.title} ${result.content} ${result.source ?? ""}`.toLowerCase();
+  return /(?:^|[./])(?:stablediffusionweb\.com|civitai\.com|lexica\.art|generated\.photos|thispersondoesnotexist\.com|openart\.ai|playground\.com|nightcafe\.studio|artbreeder\.com|dream\.ai|midjourney\.com)(?:[/:?#]|$)/i.test(urlText)
+    || /\b(?:ai[- ]generated|generated with (?:stable diffusion|midjourney)|text[- ]to[- ]image|synthetic portrait|ai portrait generator)\b/i.test(sourceText);
+}
+
 export async function searchVisionGallery(input: {
   userId: number;
   request: string;
@@ -185,7 +192,14 @@ export async function searchVisionGallery(input: {
   ];
   const priorTitleSignatures = seen.titleSignatures;
 
-  const preDeduped = deduplicateVisionResults(multiResult.results, {
+  const rawRequest = spec.rawRequest ?? "";
+  const generatedTerms = /\b(?:ai[- ]?generated|ai art|midjourney|stable diffusion)\b/i;
+  const forbidsGenerated = /\b(?:no|not|without|avoid|exclude|excluding|don't|do not|don't want|do not want)\b.{0,32}\b(?:ai[- ]?generated|ai art|midjourney|stable diffusion)\b/i.test(rawRequest);
+  const allowGeneratedArtwork = generatedTerms.test(rawRequest) && !forbidsGenerated;
+  const authenticPhotoCandidates = allowGeneratedArtwork
+    ? multiResult.results
+    : multiResult.results.filter((result) => !isLikelyGeneratedArtwork(result));
+  const preDeduped = deduplicateVisionResults(authenticPhotoCandidates, {
     priorIds,
     priorUrls,
     priorHashes,

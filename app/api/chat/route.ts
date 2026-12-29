@@ -318,7 +318,7 @@ export async function POST(request: Request) {
             if (taskState?.status === "working") {
               setAgentTaskState(user.id, conversationId, "interrupted", "Dione returned without marking the tool task complete.");
               send({ type: "task_state", status: "interrupted", detail: "Dione returned without marking the tool task complete." });
-            } else if (taskState?.status !== "completed") {
+            } else if (taskState?.status !== "completed" && taskState?.status !== "interrupted") {
               setAgentTaskState(user.id, conversationId, "completed", "Response finished.");
               send({ type: "task_state", status: "completed", detail: "Response finished." });
             }

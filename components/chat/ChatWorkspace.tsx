@@ -555,7 +555,7 @@ export function ChatWorkspace() {
     );
     const nextMode = activeSession.mode === "chess" ? "coding" : activeSession.mode;
     const newSession: ChatSession = {
-      id: `session-${Date.now()}`,
+      id: `session-${crypto.randomUUID()}`,
       title: `${activeSession.title === "New conversation" ? "Continued chat" : activeSession.title.slice(0, 36)} (cont.)`,
       updatedAt: "Just now",
       mode: nextMode,
@@ -587,7 +587,7 @@ export function ChatWorkspace() {
     setIsWaitingForResponse(false);
 
     const newSession: ChatSession = {
-      id: `session-${Date.now()}`,
+      id: `session-${crypto.randomUUID()}`,
       title: "New conversation",
       updatedAt: "Just now",
       mode: activeSession.mode === "chess" ? "coding" : activeSession.mode,
@@ -796,7 +796,7 @@ export function ChatWorkspace() {
         if (event.type === "status") return { ...message, activityStatus: event.message };
         if (event.type === "assistant_progress") {
           const progressMessages = [...(message.progressMessages ?? []), event.message].slice(-4);
-          const activityFeed = [...(message.activityFeed ?? []), { id: `progress-${crypto.randomUUID()}`, kind: "progress" as const, label: event.message }].slice(-16);
+          const activityFeed = [...(message.activityFeed ?? []), { id: `progress-${crypto.randomUUID()}`, kind: "progress" as const, label: event.message }].slice(-60);
           return { ...message, progressMessages, activityFeed };
         }
         if (event.type === "skill_artifact") {
@@ -805,7 +805,7 @@ export function ChatWorkspace() {
         }
         if (event.type === "tool_start") {
           const activity = message.activity ?? [];
-          const activityFeed = [...(message.activityFeed ?? []).filter((item) => item.id !== event.id), { id: event.id, kind: "tool" as const, tool: event.tool, label: event.label, status: "running" as const, startedAt: Date.now() }].slice(-16);
+          const activityFeed = [...(message.activityFeed ?? []).filter((item) => item.id !== event.id), { id: event.id, kind: "tool" as const, tool: event.tool, label: event.label, status: "running" as const, startedAt: Date.now() }].slice(-60);
           return { ...message, activityStatus: event.label, activity, activityFeed };
         }
         if (event.type === "tool_result") {
@@ -816,7 +816,7 @@ export function ChatWorkspace() {
           if (feedIndex >= 0) activityFeed[feedIndex] = nextFeedItem;
           else activityFeed.push(nextFeedItem);
           const searches = event.search ? [...(message.searches ?? []).filter((item) => item.query !== event.search?.query || item.kind !== event.search?.kind), event.search] : message.searches;
-          return { ...message, activityStatus: event.label, activityFeed: activityFeed.slice(-16), searches };
+          return { ...message, activityStatus: event.label, activityFeed: activityFeed.slice(-60), searches };
         }
         return message;
       }),
@@ -876,7 +876,7 @@ export function ChatWorkspace() {
     setShowScrollBottom(false);
 
     const userMessage: Message = {
-      id: `user-${Date.now()}`,
+      id: `user-${crypto.randomUUID()}`,
       role: "user",
       content: userQuery,
       timestamp: formatTime(),
@@ -894,7 +894,7 @@ export function ChatWorkspace() {
         description: formatAttachedFileSize(file.size),
       })),
     };
-    const assistantMsgId = `assistant-${Date.now()}`;
+    const assistantMsgId = `assistant-${crypto.randomUUID()}`;
     const placeholderMessage: Message = {
       id: assistantMsgId,
       role: "assistant",
@@ -975,7 +975,7 @@ export function ChatWorkspace() {
     const lastUserFiles = uploadsFromMessage(lastUserMessage);
     const board = lastChessBoard(session);
     const modelContext = lastUserMessage.modelContext ?? (modeForReply === "chess" && board ? chessModelContext(board, false) : undefined);
-    const assistantMsgId = `assistant-${Date.now()}`;
+    const assistantMsgId = `assistant-${crypto.randomUUID()}`;
     const placeholder: Message = {
       id: assistantMsgId,
       role: "assistant",

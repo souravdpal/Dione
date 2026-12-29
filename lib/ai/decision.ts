@@ -131,7 +131,7 @@ export async function decideTurnCapabilities(input: {
               '- "needsVideoSearch": boolean (true if YouTube videos, tutorials, courses, walkthroughs, demos, reviews, talks, songs, or channels would help — even if the user did not say "YouTube")',
               '- "needsTranscript": boolean (true if learning from the spoken content of a video would help)',
               '- "needsClarification": boolean (true only when a missing choice blocks a safe or correct result)',
-              '- "needsSubagents": boolean (true only for multi-part research, large code changes, or work that benefits from parallel specialists and a critic; false for simple questions and chat)',
+              '- "needsSubagents": boolean (true for multi-part research, multi-subject comparisons such as comparing several named people, large code changes, or work that benefits from parallel specialists and a critic; false for simple questions and chat)',
               '- "needsSandboxBuild": boolean (true if Dione should build and run a new tool, app, script, or GUI)',
               '- "needsGit": boolean (true if repositories, commits, branches, diffs, or pull requests are involved)',
               '- "hasAttachmentQuestion": boolean (true if the message asks about attached images or files, e.g. "solve this", "what does this say", "explain the screenshot")',

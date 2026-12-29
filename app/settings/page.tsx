@@ -12,6 +12,7 @@ import { AppSettingsPanel } from "@/components/chat/AppSettingsPanel";
 import { FontSettingsPanel } from "@/components/chat/FontSettingsPanel";
 import { GithubSettingsPanel } from "@/components/chat/GithubSettingsPanel";
 import { getSettings, saveSetting } from "@/components/chat/settingsApi";
+import { speakText } from "@/components/chat/speech";
 import { DEFAULT_CHAT_SETTINGS, normalizeChatSettings, type ChatSettings } from "@/components/chat/types";
 import { applyFontSettings, loadFontSettings } from "@/lib/font-settings";
 
@@ -178,6 +179,8 @@ export default function SettingsPage() {
   const [query, setQuery] = useState("");
   const [activeSection, setActiveSection] = useState<SectionId>("ai");
   const [saveState, setSaveState] = useState<SaveState>({ tone: "idle", message: "" });
+  const [voiceTestBusy, setVoiceTestBusy] = useState(false);
+  const [voiceTestMessage, setVoiceTestMessage] = useState("");
   const [toast, setToast] = useState("");
   const [clearingVision, setClearingVision] = useState(false);
   const searchRef = useRef<HTMLInputElement | null>(null);
@@ -210,8 +213,10 @@ export default function SettingsPage() {
   useEffect(() => {
     const hash = window.location.hash.replace("#", "") as SectionId;
     if (SECTIONS.some((s) => s.id === hash)) {
-      setActiveSection(hash);
-      window.setTimeout(() => document.getElementById(`section-${hash}`)?.scrollIntoView({ block: "start" }), 50);
+      window.setTimeout(() => {
+        setActiveSection(hash);
+        document.getElementById(`section-${hash}`)?.scrollIntoView({ block: "start" });
+      }, 50);
     }
   }, [loaded]);
 
@@ -236,6 +241,25 @@ export default function SettingsPage() {
     setSaveState({ tone: "saved", message: "All changes saved" });
     flashToast("Settings saved");
   }, [draft, flashToast, loaded]);
+
+  const testVoice = useCallback(async () => {
+    if (dirty) {
+      setVoiceTestMessage("Save your voice settings first, then test them.");
+      return;
+    }
+    setVoiceTestBusy(true);
+    setVoiceTestMessage("");
+    try {
+      const result = await speakText("This is a quick voice check for Dione.", settings);
+      setVoiceTestMessage(result.source === "device-fallback"
+        ? `Voice playback worked with your device voice. TTS API error: ${result.warning ?? "check the saved endpoint or key"}`
+        : "Voice playback worked.");
+    } catch (error) {
+      setVoiceTestMessage(error instanceof Error ? error.message : "Voice playback failed.");
+    } finally {
+      setVoiceTestBusy(false);
+    }
+  }, [dirty, settings]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -566,11 +590,11 @@ export default function SettingsPage() {
                     </Field>
                   </>
                 )}
-                <Field label="Image creation endpoint" htmlFor="set-image-url" className="sm:col-span-2">
+                <Field label="Image creation endpoint" htmlFor="set-image-url" className="sm:col-span-2" hint="For FreeLLMAPI on this computer, use http://localhost:3001/v1/images/generations. Extra slashes in the path are cleaned up automatically.">
                   <input id="set-image-url" className={inputCls} value={settings.imageApiUrl} onChange={(e) => update("imageApiUrl", e.target.value)} placeholder="https://api.openai.com/v1/images/generations" />
                 </Field>
-                <Field label="Image API key" htmlFor="set-image-key">
-                  <SecretInput id="set-image-key" value={settings.imageApiKey} onChange={(v) => update("imageApiKey", v)} placeholder="Image provider key" />
+                <Field label="Image API key" htmlFor="set-image-key" hint="Uses this key when set; otherwise it tries your main API key.">
+                  <SecretInput id="set-image-key" value={settings.imageApiKey} onChange={(v) => update("imageApiKey", v)} placeholder="Image provider key (optional if main key supports images)" />
                 </Field>
                 <Field label="Image model" htmlFor="set-image-model">
                   <input id="set-image-model" className={inputCls} value={settings.imageModel} onChange={(e) => update("imageModel", e.target.value)} placeholder="gpt-image-1" />
@@ -614,13 +638,13 @@ export default function SettingsPage() {
                 </Field>
                 {settings.speechProvider !== "browser" && (
                   <>
-                    <Field label="Speech endpoint" htmlFor="set-speech-url">
+                    <Field label="Speech endpoint" htmlFor="set-speech-url" hint={settings.speechProvider === "kokoro" ? "Use the Kokoro server's OpenAI-compatible speech URL." : "For FreeLLMAPI on this computer, use http://localhost:3001/v1/audio/speech. Dione also retries local HTTP if this URL is set to https by mistake."}>
                       <input id="set-speech-url" className={inputCls} value={settings.speechApiUrl} onChange={(e) => update("speechApiUrl", e.target.value)} placeholder="https://…/v1/audio/speech" />
                     </Field>
                     <Field label="Speech model" htmlFor="set-speech-model">
                       <input id="set-speech-model" className={inputCls} value={settings.speechModel} onChange={(e) => update("speechModel", e.target.value)} placeholder="tts-1" />
                     </Field>
-                    <Field label="Speech API key" htmlFor="set-speech-key" className="sm:col-span-2" hint="Optional for a local Kokoro server.">
+                    <Field label="Speech API key" htmlFor="set-speech-key" className="sm:col-span-2" hint={settings.speechProvider === "kokoro" ? "Optional for local Kokoro. FreeLLM uses this key, or your main chat API key when left blank." : "FreeLLM uses this key, or your main chat API key when left blank. The key stays on the server."}>
                       <SecretInput id="set-speech-key" value={settings.speechApiKey} onChange={(v) => update("speechApiKey", v)} />
                     </Field>
                   </>
@@ -658,6 +682,15 @@ export default function SettingsPage() {
                 </Field>
               </div>
               <Toggle checked={settings.autoSpeak} onChange={(v) => update("autoSpeak", v)} label="Read Dione's new replies aloud" />
+              <div className="flex flex-wrap items-center gap-3 rounded-xl border border-white/10 bg-black/20 px-3 py-2.5">
+                <button type="button" onClick={() => void testVoice()} disabled={!loaded || voiceTestBusy} className="inline-flex items-center gap-2 rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-xs font-medium text-white hover:bg-white/10 disabled:opacity-50">
+                  {voiceTestBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <AudioLines className="h-3.5 w-3.5" />}
+                  {voiceTestBusy ? "Testing voice…" : "Test voice"}
+                </button>
+                <p role="status" className={`min-w-0 flex-1 text-[11px] ${voiceTestMessage.includes("worked") ? "text-emerald-300" : voiceTestMessage ? "text-amber-200" : "text-zinc-500"}`}>
+                  {voiceTestMessage || (dirty ? "Save changes before testing the updated voice settings." : "Plays a short sample using the saved provider, voice, model, and key.")}
+                </p>
+              </div>
             </section>
           )}
 

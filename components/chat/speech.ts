@@ -263,10 +263,12 @@ export function speakWithDevice(text: string) {
   });
 }
 
-export async function speakText(text: string, settings: ChatSettings): Promise<"device" | "cached" | "generated"> {
+export type SpeechPlaybackResult = { source: "device" | "device-fallback" | "cached" | "generated"; warning?: string };
+
+export async function speakText(text: string, settings: ChatSettings): Promise<SpeechPlaybackResult> {
   if (settings.speechProvider === "browser") {
     await speakWithDevice(text);
-    return "device";
+    return { source: "device" };
   }
   const context = typeof AudioContext !== "undefined" ? new AudioContext() : null;
   const contextReady = context ? context.resume().catch(() => {}) : null;
@@ -291,7 +293,16 @@ export async function speakText(text: string, settings: ChatSettings): Promise<"
         await playBufferedAudio(fallbackResponse);
       }
     }
-    return cached ? "cached" : "generated";
+    return { source: cached ? "cached" : "generated" };
+  } catch (error) {
+    const apiError = error instanceof Error ? error.message : "Speech generation failed.";
+    try {
+      await speakWithDevice(text);
+      return { source: "device-fallback", warning: apiError };
+    } catch (deviceError) {
+      const fallbackError = deviceError instanceof Error ? deviceError.message : "Device voice playback failed.";
+      throw new Error(`${apiError} Device voice fallback failed: ${fallbackError}`);
+    }
   } finally {
     if (context && context.state !== "closed") await context.close().catch(() => {});
   }

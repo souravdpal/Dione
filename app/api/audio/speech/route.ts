@@ -8,6 +8,7 @@ import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth/session";
 import { getSettings } from "@/lib/setting/settings";
 import { fetchProviderWithRetry } from "@/lib/ai/provider-retry";
+import { fetchProviderEndpoint, normalizeProviderEndpoint } from "@/lib/ai/provider-endpoint";
 
 async function getVoiceCacheDirectory(relativeFolder: string) {
   const normalized = relativeFolder.trim() || "voices";
@@ -97,7 +98,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Text must be between 1 and 6,000 characters." }, { status: 400 });
     }
     const result = await getSettings(user.id);
-    if (!result.ok || !result.settings) return NextResponse.json({ error: "Could not load voice settings." }, { status: 500 });
+    if (!result.ok || !result.settings) return NextResponse.json({ error: `Could not load voice settings${result.error ? `: ${result.error}` : "."}` }, { status: 500 });
     const settings = result.settings;
     if (settings.speechProvider === "browser") {
       return NextResponse.json({ error: "Browser speech should be played directly on this device." }, { status: 400 });
@@ -108,6 +109,7 @@ export async function POST(request: Request) {
       : configuredUrl === "https://api.openai.com/v1/audio/speech"
         ? (settings.completionUrl || "https://api.openai.com/v1/chat/completions").replace(/\/chat\/completions\/?$/, "").replace(/\/$/, "") + "/audio/speech"
         : configuredUrl;
+    const endpoint = normalizeProviderEndpoint(url);
     const speed = settings.speechQuality === "high" ? 0.96 : settings.speechQuality === "low" ? 1.08 : 1;
     const model = settings.speechModel || "tts-1";
     const voice = settings.speechVoice || (settings.speechProvider === "kokoro" ? "af_heart" : "nova");
@@ -135,15 +137,18 @@ export async function POST(request: Request) {
     } catch {
       // Cache miss; generate the audio below.
     }
-    const apiKey = settings.speechApiKey || settings.apiKey || "";
-    if (apiKey && !/^[\x21-\x7e]+$/.test(apiKey.trim())) {
+    const apiKey = settings.speechApiKey?.trim() || settings.apiKey?.trim() || "";
+    if (settings.speechProvider === "freellm" && !apiKey) {
+      return NextResponse.json({ error: "Add a Speech API key or your main chat API key in Settings → Voice / TTS." }, { status: 400 });
+    }
+    if (apiKey && !/^[\x21-\x7e]+$/.test(apiKey)) {
       return NextResponse.json({ error: "The speech API key contains unsupported characters. Re-enter the key in Settings." }, { status: 400 });
     }
-    const response = await fetchProviderWithRetry(() => fetch(url, {
+    const response = await fetchProviderWithRetry(() => fetchProviderEndpoint(endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        ...(apiKey.trim() ? { Authorization: `Bearer ${apiKey.trim()}` } : {}),
+        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
       },
       body: JSON.stringify({
         model,
@@ -156,7 +161,10 @@ export async function POST(request: Request) {
     }), { signal: request.signal, maxWaitMs: 90_000 });
     if (!response.ok) {
       const detail = (await response.text()).slice(0, 500);
-      return NextResponse.json({ error: `Speech provider returned ${response.status}: ${detail || response.statusText}` }, { status: 502 });
+      const endpointHint = [404, 405, 501].includes(response.status)
+        ? " This endpoint does not appear to support text-to-speech; configure a dedicated TTS URL or choose Device voice in Settings."
+        : "";
+      return NextResponse.json({ error: `Speech provider returned ${response.status}: ${detail || response.statusText}${endpointHint}` }, { status: 502 });
     }
     if (!response.body) return NextResponse.json({ error: "Speech provider returned an empty audio response." }, { status: 502 });
     const contentType = normalizeAudioType(response.headers.get("content-type")) || "audio/mpeg";

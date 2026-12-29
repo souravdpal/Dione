@@ -38,6 +38,8 @@ interface VisionGalleryProps {
   externalOpenRequest?: { searchId?: string; resultId?: string; index?: number; nonce: number } | null;
   onMoreLikeThis?: (prompt: string) => void;
   onSavedChange?: (savedIds: string[]) => void;
+  comparisonLabels?: Record<string, string>;
+  feedbackSearchIds?: Record<string, string>;
 }
 
 function imageKey(value: string) {
@@ -136,6 +138,8 @@ export function VisionGallery({
   externalOpenRequest,
   onMoreLikeThis,
   onSavedChange,
+  comparisonLabels,
+  feedbackSearchIds,
 }: VisionGalleryProps) {
   const searchKey = `${search.searchId ?? ""}:${search.query}:${search.results.length}:${presentation ? JSON.stringify(presentation) : "auto"}`;
   const [state, setState] = useState(() => ({
@@ -239,7 +243,7 @@ export function VisionGallery({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action,
-          searchId: activeSearchId,
+          searchId: (item.id && feedbackSearchIds?.[item.id]) || activeSearchId,
           conversationId,
           resultId: item.id,
           result: item,
@@ -552,20 +556,20 @@ export function VisionGallery({
           aria-label="Gallery layout"
           className="ml-auto flex items-center gap-0.5 rounded-full border border-zinc-200/80 bg-white/70 p-0.5 opacity-70 backdrop-blur transition-opacity hover:opacity-100 focus-within:opacity-100 group-hover/gallery:opacity-100 dark:border-white/10 dark:bg-white/[0.03]"
         >
-          {LAYOUT_OPTIONS.filter((option) => option.id !== "compare" || visibleList.length >= 2).map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => chooseLayout(id)}
-              title={`${label} layout`}
-              aria-label={`${label} layout`}
-              aria-pressed={resolved.layout === id}
-              className={`rounded-full p-1.5 transition ${resolved.layout === id ? "bg-zinc-900 text-white dark:bg-white/15 dark:text-white" : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"}`}
+          <label className="flex items-center gap-1.5 px-1.5 text-[10px] font-medium text-zinc-500 dark:text-zinc-400">
+            <span>Style</span>
+            <select
+              value={resolved.layout}
+              onChange={(event) => chooseLayout(event.target.value as Exclude<GalleryLayout, "auto">)}
+              aria-label="Image presentation style"
+              className="max-w-24 cursor-pointer rounded-full border-0 bg-transparent py-1 pl-1 pr-1.5 text-[11px] font-semibold text-zinc-700 outline-none dark:text-zinc-200"
             >
-              <Icon className="h-3.5 w-3.5" />
-            </button>
-          ))}
-          {activeSearchId && (
+              {LAYOUT_OPTIONS.filter((option) => option.id !== "compare" || visibleList.length >= 2).map(({ id, label }) => (
+                <option key={id} value={id}>{label}</option>
+              ))}
+            </select>
+          </label>
+          {activeSearchId && !comparisonLabels && (
             <>
               <span aria-hidden className="mx-0.5 h-4 w-px bg-zinc-200 dark:bg-white/10" />
               <button
@@ -744,7 +748,7 @@ export function VisionGallery({
         return (
           <div className="flex items-stretch gap-2">
             {compared.map((item, index) => {
-              const caption = cleanCaption(item.title);
+              const caption = (item.id && comparisonLabels?.[item.id]) || cleanCaption(item.title);
               const size = item.width && item.height ? `${item.width} × ${item.height}` : "";
               return (
                 <div key={`${item.id ?? item.url}-compare-${index}`} className="contents">

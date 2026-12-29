@@ -306,7 +306,13 @@ export async function searchWebWithImages(
   imageLimit?: number,
   imageQuery = query,
   visionOptions?: VisionSearchOptions,
+  includeImages = true,
 ): Promise<SearchResponse> {
+  if (!includeImages) {
+    const web = await searchForUser(userId, query, "web");
+    events?.onWebResults?.(web);
+    return web;
+  }
   const targetImageLimit = imageLimit ?? requestedImageCount(imageQuery) ?? 8;
   events?.onImageSearch?.();
 

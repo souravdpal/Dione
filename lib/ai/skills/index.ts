@@ -384,7 +384,9 @@ export async function runSkillFunction(
   if (!skill || !validFunctionName.test(functionName)) return JSON.stringify({ ok: false, error: "That skill function is not registered for this mode." });
   const inputJson = JSON.stringify(args ?? {});
   // Committed files travel as a single argument, so this function needs room for a whole source file.
-  const argumentLimit = skillId === "github" && functionName === "github_commit_file" ? 1_000_000 : 10_000;
+  const argumentLimit = skillId === "github" && functionName === "github_commit_file"
+    ? 1_000_000
+    : skillId === "pdf" && functionName === "create_pdf" ? 150_000 : 10_000;
   if (inputJson.length > argumentLimit) return JSON.stringify({ ok: false, error: `Skill arguments must be ${argumentLimit.toLocaleString("en-US")} characters or fewer.` });
   let outputDirectory = "";
   if (interactionOwnerId !== undefined) {
@@ -511,13 +513,15 @@ export async function runSkillFunction(
       ? 20_000
       : skillId === "youtube-learn"
         ? 300_000
-      : skillId === "manage-files" && functionName === "run_shell"
-        ? shellTimeoutSeconds * 1_000 + 245_000
-        : skillId === "manage-files"
-          ? 30_000
-          : skillId === "vision-ocr"
-            ? 45_000
-            : 10_000;
+        : skillId === "web"
+          ? 24_000
+          : skillId === "manage-files" && functionName === "run_shell"
+            ? shellTimeoutSeconds * 1_000 + 245_000
+            : skillId === "manage-files"
+              ? 30_000
+              : skillId === "vision-ocr"
+                ? 45_000
+                : 10_000;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const armTimeout = (delay: number) => {
       if (timer) clearTimeout(timer);

@@ -468,7 +468,7 @@ select {
 }
 
 /* Worker stage: Dione's hub spawns worker lanes that run in parallel and hand results back. */
-.worker-hub-arrive { animation: worker-hub-arrive .7s cubic-bezier(.2,1.3,.4,1) .45s both; }
+.worker-hub-arrive { animation: worker-hub-spawn-touch 1.05s cubic-bezier(.2,1.25,.35,1) .15s both; }
 .worker-hub-arrive::before { content: ""; position: absolute; inset: -4px; border-radius: 999px; border: 2px solid rgba(168,140,255,.7); opacity: 0; animation: worker-ring-burst .9s ease-out .6s both; pointer-events: none; }
 .worker-hub-catch { box-shadow: 0 0 0 2px rgba(52,211,153,.75); animation: worker-hub-catch .8s ease-out .62s both; pointer-events: none; }
 .worker-chip-pop { animation: worker-chip-pop .45s cubic-bezier(.2,1.6,.4,1) .55s both; }
@@ -477,9 +477,12 @@ select {
 .worker-branch { position: absolute; left: 23px; top: 24px; width: 28px; height: 1.5px; border-radius: 2px; background: color-mix(in srgb, var(--c) 45%, transparent); transform-origin: left center; overflow: hidden; }
 .worker-branch-live::after { content: ""; position: absolute; top: -1px; left: 0; width: 8px; height: 3.5px; border-radius: 99px; background: var(--c); box-shadow: 0 0 6px var(--c); animation: worker-spark 1.1s cubic-bezier(.45,.05,.55,.95) infinite; }
 .worker-lane { padding-left: 3.25rem; }
-.worker-lane-spawn { animation: worker-lane-spawn .55s cubic-bezier(.2,1.2,.35,1) both; animation-delay: calc(var(--i, 0) * 120ms + .7s); }
-.worker-lane-spawn .worker-branch { animation: worker-branch-grow .4s ease-out both; animation-delay: calc(var(--i, 0) * 120ms + .65s); }
+.worker-lane-spawn { animation: worker-lane-spawn .62s cubic-bezier(.2,1.2,.35,1) both; animation-delay: calc(var(--i, 0) * 230ms + .7s); }
+.worker-lane-spawn .worker-branch { animation: worker-branch-grow .4s ease-out both; animation-delay: calc(var(--i, 0) * 230ms + .65s); }
+.worker-agent-orb { position: relative; isolation: isolate; }
+.worker-lane-spawn .worker-agent-orb { animation: worker-agent-pop .72s cubic-bezier(.18,1.35,.35,1) both; animation-delay: calc(var(--i, 0) * 230ms + .72s); }
 .worker-speech::before { content: ""; position: absolute; left: -5px; top: 12px; width: 10px; height: 10px; transform: rotate(45deg); border-bottom: 1px solid rgba(196,181,253,.2); border-left: 1px solid rgba(196,181,253,.2); background: inherit; }
+.worker-speech-spawn { transform-origin: left center; animation: worker-speech-touch .5s cubic-bezier(.2,1.5,.4,1) .48s both; }
 .worker-card { transition: border-color .3s ease, box-shadow .3s ease; }
 .worker-card-live { box-shadow: 0 0 0 1px color-mix(in srgb, var(--c) 14%, transparent), 0 6px 24px -14px var(--c); }
 .worker-orb-ring { background: conic-gradient(from 0deg, transparent 0 55%, var(--c) 85%, transparent); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px)); mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px)); animation: worker-spin 1.1s linear infinite; }
@@ -499,13 +502,22 @@ select {
 .tool-icon-files svg { animation: tool-flip 1.6s ease-in-out infinite; }
 .tool-icon-tool svg { animation: worker-spin 1.8s linear infinite; }
 
-@keyframes worker-hub-arrive { 0% { transform: scale(.3); opacity: 0; } 60% { opacity: 1; } 100% { transform: none; opacity: 1; } }
+@keyframes worker-hub-spawn-touch {
+  0% { transform: translateY(14px) scale(.28); opacity: 0; }
+  25% { transform: translate(0, -5px) scale(1.08); opacity: 1; }
+  43% { transform: translate(var(--touch-x, 28px), var(--touch-y, 0px)) scale(.84) rotate(10deg); opacity: 1; }
+  52% { transform: translate(var(--touch-x, 28px), var(--touch-y, 0px)) scale(.78) rotate(10deg); opacity: 1; }
+  72% { transform: translate(4px, -3px) scale(1.12) rotate(-6deg); opacity: 1; }
+  100% { transform: none; opacity: 1; }
+}
+@keyframes worker-speech-touch { 0%, 100% { transform: none; box-shadow: none; } 30% { transform: translateX(2px) scale(1.015); box-shadow: 0 0 0 1px rgba(196,181,253,.32), 0 0 18px -10px rgba(196,181,253,.8); } 65% { transform: translateX(-1px) scale(.995); } }
 @keyframes worker-ring-burst { 0% { transform: scale(.6); opacity: .9; } 100% { transform: scale(1.9); opacity: 0; } }
 @keyframes worker-hub-catch { 0% { transform: scale(.85); opacity: 0; } 25% { opacity: 1; } 100% { transform: scale(1.6); opacity: 0; } }
 @keyframes worker-chip-pop { 0% { transform: scale(.5); opacity: 0; } 100% { transform: none; opacity: 1; } }
 @keyframes worker-trunk-flow { to { background-position: 0 20px; } }
 @keyframes worker-spark { 0% { transform: translateX(29px); opacity: 0; } 20% { opacity: 1; } 80% { opacity: 1; } 100% { transform: translateX(-8px); opacity: 0; } }
 @keyframes worker-lane-spawn { 0% { opacity: 0; transform: translate(-22px, -14px) scale(.7); } 100% { opacity: 1; transform: none; } }
+@keyframes worker-agent-pop { 0% { opacity: 0; transform: scale(.28) rotate(-14deg); filter: blur(2px); } 65% { opacity: 1; transform: scale(1.12) rotate(3deg); filter: blur(0); } 100% { opacity: 1; transform: scale(1) rotate(0); } }
 @keyframes worker-branch-grow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
 @keyframes worker-spin { to { transform: rotate(360deg); } }
 @keyframes worker-blink { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
@@ -523,9 +535,45 @@ select {
 @keyframes agent-bubble-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
 
 @media (prefers-reduced-motion: reduce) {
-  .worker-hub-arrive, .worker-hub-arrive::before, .worker-hub-catch, .worker-chip-pop, .worker-trunk-live, .worker-branch-live::after, .worker-lane-spawn, .worker-lane-spawn .worker-branch, .worker-speech,
+  .worker-hub-arrive, .worker-hub-arrive::before, .worker-hub-catch, .worker-chip-pop, .worker-trunk-live, .worker-branch-live::after, .worker-lane-spawn, .worker-lane-spawn .worker-branch, .worker-lane-spawn .worker-agent-orb, .worker-speech, .worker-speech-spawn,
   .worker-orb-ring, .worker-done-badge, .worker-done-chip, .worker-tool-dot, .worker-line-in, .worker-progress-indeterminate, .worker-details,
   .tool-row-live::after, .tool-icon-command::after, .tool-icon-search svg, .tool-icon-files svg, .tool-icon-tool svg { animation: none !important; }
   .worker-handoff-orb, .worker-branch-live::after, .tool-row-live::after { display: none; }
   .worker-progress-fill { transition: none; }
+}
+
+/* Production worker treatment: keep the handoff visible, with restrained motion and status. */
+.worker-hub-arrive { animation: worker-hub-join .9s cubic-bezier(.2,.75,.25,1) .1s both; }
+.worker-hub-arrive::before, .worker-hub-catch { display: none; }
+.worker-trunk { width: 1px; background: rgba(168,140,255,.18); }
+.worker-trunk-live { background: repeating-linear-gradient(to bottom, rgba(168,140,255,.34) 0 4px, transparent 4px 10px); animation-duration: 1.4s; }
+.worker-branch { height: 1px; background: color-mix(in srgb, var(--c) 28%, transparent); }
+.worker-branch-live::after { height: 2px; box-shadow: none; animation-duration: 1.8s; }
+.worker-lane-spawn { animation: worker-lane-arrive .38s ease-out both; animation-delay: calc(var(--i, 0) * 120ms + .38s); }
+.worker-lane-spawn .worker-branch { animation: worker-branch-grow .25s ease-out both; animation-delay: calc(var(--i, 0) * 120ms + .34s); }
+.worker-lane-spawn .worker-agent-orb { animation: worker-agent-arrive .32s ease-out both; animation-delay: calc(var(--i, 0) * 120ms + .42s); }
+.worker-speech-spawn { animation: worker-speech-settle .35s ease-out .25s both; }
+.worker-card { transition: border-color .2s ease; }
+.worker-card-live { box-shadow: inset 2px 0 color-mix(in srgb, var(--c) 58%, transparent); }
+.worker-orb-ring { display: none; }
+.worker-done-badge, .worker-done-chip { animation: none; }
+.worker-tool-dot { animation-duration: 1.8s; }
+.worker-progress-fill { opacity: .58; }
+.worker-handoff-orb { width: 6px; height: 6px; box-shadow: none; }
+.tool-runs-live { box-shadow: none; }
+.tool-row-live::after { height: 1px; opacity: .5; animation-duration: 2.6s; }
+.tool-icon-command::after, .tool-icon-search svg, .tool-icon-files svg, .tool-icon-tool svg { animation: none; }
+
+@keyframes worker-hub-join {
+  0% { opacity: 0; transform: translateY(8px) scale(.9); }
+  42% { opacity: 1; transform: translate(var(--touch-x, 20px), var(--touch-y, 0px)) scale(.94); }
+  66% { opacity: 1; transform: translate(2px, -1px) scale(1.01); }
+  100% { opacity: 1; transform: none; }
+}
+@keyframes worker-lane-arrive { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: none; } }
+@keyframes worker-agent-arrive { from { opacity: 0; } to { opacity: 1; } }
+@keyframes worker-speech-settle { from { opacity: .75; transform: translateY(2px); } to { opacity: 1; transform: none; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .worker-hub-arrive, .worker-lane-spawn, .worker-lane-spawn .worker-branch, .worker-lane-spawn .worker-agent-orb, .worker-speech-spawn { animation: none !important; }
 }

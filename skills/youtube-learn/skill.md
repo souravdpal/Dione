@@ -13,7 +13,7 @@ Use this skill when learning from a tutorial or lecture would help. Transcript d
 
 Fetch captions for a YouTube URL or video ID, save the complete timestamped text to the session `logs/` folder, and return short time-based sections for model context.
 
-Arguments: `url_or_video_id` (required), `lang` (optional, defaults to `en`). Uses `youtube-transcript-api` first and falls back to yt-dlp subtitle extraction.
+Arguments: `url_or_video_id` (required), `lang` (optional, defaults to `en`). Uses `youtube-transcript-api` first and falls back to yt-dlp subtitle extraction with an available JavaScript runtime and EJS components. If both methods fail, the result includes each provider's actionable error detail.
 
 ## Function: search_and_learn
 

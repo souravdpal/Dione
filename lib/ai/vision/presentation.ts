@@ -231,19 +231,36 @@ export function inferGalleryPresentation(
   items: Array<{ width?: number; height?: number }>,
   context?: GalleryAutoContext,
 ): GalleryPresentation {
-  if (explicit && Object.keys(explicit).length > 0) {
-    // The model's tag is the user's rendering instruction; never rewrite it from prompt heuristics.
-    return explicit;
-  }
-
   const { dominant } = detectOrientation(items);
-  const ctxText = `${context?.userPrompt ?? ""} ${context?.query ?? ""}`.toLowerCase();
+  const userText = (context?.userPrompt ?? "").toLowerCase();
+  const ctxText = `${userText} ${context?.query ?? ""}`.toLowerCase();
+
+  // Honor clear presentation requests from the user even if the model also emitted
+  // its generic row/grid directive for the gallery.
+  if (items.length >= 2 && COMPARE_RE.test(userText)) {
+    return {
+      layout: "compare",
+      columns: Math.min(3, items.length) as 2 | 3,
+      ratio: dominant === "landscape" ? "4:3" : "4:5",
+      size: "large",
+      captions: "below",
+      limit: Math.min(3, items.length),
+    };
+  }
 
   const wantsMultiple = /\b(?:more|many|multiple|all|set|gallery|collection|options|examples|\d{1,2}\s+(?:pics|photos|images|wallpapers))\b/i.test(ctxText);
   const wantsPhone = /\b(?:phone|mobile|lock\s*screen|vertical|9:16|tall)\b/i.test(ctxText);
   const wantsWallpaper = /\b(?:wall?a?p+a?p+e?r|wal+paper|desktop|background|banner|landscape|wide|scenery|4k|ultrawide)\b/i.test(ctxText);
   const wantsPortrait = /\b(?:portrait|outfit|dress|fashion|look|red carpet|headshot|selfie)\b/i.test(ctxText);
   const wantsSquare = /\b(?:square|avatar|icon|logo|profile\s*pic|pfp|dp|album|cover)\b/i.test(ctxText);
+
+  if (wantsPhone && !wantsMultiple) return { layout: "hero", ratio: "9:16", size: "large", captions: "overlay", limit: 1 };
+  if (wantsWallpaper && !wantsMultiple) return { layout: "hero", ratio: "16:9", size: "large", captions: "overlay", limit: 1 };
+
+  if (explicit && Object.keys(explicit).length > 0) {
+    // A model-selected layout remains useful when the user did not request a specific one.
+    return explicit;
+  }
 
   if (COMPARE_RE.test(ctxText)) {
     return { layout: "compare", size: "large", captions: "below" };

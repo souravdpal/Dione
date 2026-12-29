@@ -1,10 +1,13 @@
 """Transcript extraction and tutorial learning for Dione."""
 
 import importlib.util
+import html
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -39,8 +42,15 @@ def _video_id(value: str) -> str:
 
 def _clean_text(raw: str) -> str:
     text = re.sub(r"<[^>]+>", " ", raw)
-    text = text.replace("&amp;", "&").replace("&quot;", '"').replace("&#39;", "'")
-    return re.sub(r"\s+", " ", text).strip()
+    return re.sub(r"\s+", " ", html.unescape(text)).strip()
+
+
+def _error_detail(error: Exception, limit: int = 700) -> str:
+    raw = getattr(error, "stderr", None) or getattr(error, "stdout", None) or str(error)
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", errors="replace")
+    detail = re.sub(r"https?://\S+", "<url>", str(raw))
+    return re.sub(r"\s+", " ", detail).strip()[-limit:]
 
 
 def _fetch_with_transcript_api(video_id: str, lang: str) -> list[dict]:
@@ -60,37 +70,73 @@ def _fetch_with_transcript_api(video_id: str, lang: str) -> list[dict]:
 
 def _fetch_with_ytdlp(video_id: str, lang: str) -> list[dict]:
     logs = _transcript_dir()
-    prefix = logs / f"transcript_{video_id}"
-    command = [sys.executable, "-m", "yt_dlp", "--skip-download", "--write-auto-subs", "--write-subs", "--sub-langs", lang, "--sub-format", "vtt", "-o", str(prefix) + ".%(ext)s", f"https://www.youtube.com/watch?v={video_id}"]
-    subprocess.run(command, capture_output=True, text=True, timeout=90, check=True)
-    caption = next(iter(sorted(logs.glob(f"transcript_{video_id}*.vtt"))), None)
-    if not caption:
-        raise RuntimeError("yt-dlp completed without producing a caption file.")
-    rows = []
-    for line in caption.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = line.strip()
-        if not line or line.startswith(("WEBVTT", "NOTE", "Kind:", "Language:")) or "-->" in line or re.fullmatch(r"\d+", line):
-            continue
-        text = _clean_text(line)
-        if text:
-            rows.append({"start": float(len(rows) * 3), "text": text})
-    return rows
+    binary = shutil.which("yt-dlp")
+    command = [binary] if binary else [sys.executable, "-m", "yt_dlp"]
+    runtime = shutil.which("deno") or shutil.which("node")
+    if runtime:
+        runtime_name = "deno" if Path(runtime).name == "deno" else "node"
+        command += ["--js-runtimes", f"{runtime_name}:{runtime}"]
+    command += ["--remote-components", "ejs:github", "--remote-components", "ejs:npm"]
+    command += [
+        "--skip-download", "--write-auto-subs", "--write-subs",
+        "--sub-langs", f"{lang},{lang}.*", "--sub-format", "vtt",
+        "--socket-timeout", "15", "--retries", "2", "--no-warnings",
+        "--output", "%(id)s.%(ext)s", f"https://www.youtube.com/watch?v={video_id}",
+    ]
+    with tempfile.TemporaryDirectory(prefix=f"transcript_{video_id}_", dir=logs) as temporary:
+        result = subprocess.run(command, cwd=temporary, capture_output=True, text=True, timeout=120, check=False)
+        if result.returncode != 0:
+            detail = _error_detail(RuntimeError(result.stderr or result.stdout or "yt-dlp returned no error details."))
+            raise RuntimeError(f"yt-dlp exited with status {result.returncode}: {detail}")
+        caption = next(iter(sorted(Path(temporary).glob("*.vtt"))), None)
+        if not caption:
+            raise RuntimeError("yt-dlp completed without producing a VTT caption file. The video may not have captions in the requested language.")
+        rows = []
+        cue_start = 0.0
+        for line in caption.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line or line.startswith(("WEBVTT", "NOTE", "Kind:", "Language:")) or re.fullmatch(r"\d+", line):
+                continue
+            if "-->" in line:
+                timestamp = line.split("-->", 1)[0].strip().split(" ", 1)[0]
+                parts = timestamp.replace(",", ".").split(":")
+                try:
+                    seconds = float(parts[-1])
+                    if len(parts) >= 2:
+                        seconds += int(parts[-2]) * 60
+                    if len(parts) >= 3:
+                        seconds += int(parts[-3]) * 3600
+                    cue_start = seconds
+                except (TypeError, ValueError):
+                    cue_start = float(len(rows) * 3)
+                continue
+            text = _clean_text(line)
+            if text:
+                rows.append({"start": cue_start, "text": text})
+        return rows
 
 
 def get_transcript(url_or_video_id: str, lang: str = "en") -> dict:
     """Fetch a YouTube transcript, save it to logs, and return compact time-based sections."""
     video_id = _video_id(url_or_video_id)
     language = re.sub(r"[^A-Za-z0-9_-]", "", lang.strip())[:20] or "en"
-    progress(f"Fetching transcript for YouTube video {video_id}…")
+    progress("Looking for captions on the YouTube video…")
     try:
         rows = _fetch_with_transcript_api(video_id, language)
         source = "youtube-transcript-api"
     except Exception as first_error:
+        progress("Transcript API was unavailable; trying YouTube captions with yt-dlp…")
         try:
             rows = _fetch_with_ytdlp(video_id, language)
             source = "yt-dlp captions"
         except Exception as fallback_error:
-            return {"ok": False, "video_id": video_id, "error": f"Transcript unavailable ({type(first_error).__name__}; fallback {type(fallback_error).__name__})."}
+            first_detail = _error_detail(first_error, 450)
+            fallback_detail = _error_detail(fallback_error, 650)
+            return {
+                "ok": False,
+                "video_id": video_id,
+                "error": f"Transcript unavailable. Transcript API: {type(first_error).__name__}: {first_detail or 'no details'}. yt-dlp: {type(fallback_error).__name__}: {fallback_detail or 'no details'}.",
+            }
     if not rows:
         return {"ok": False, "video_id": video_id, "error": "The video returned no caption text."}
     logs = _transcript_dir()
@@ -118,6 +164,7 @@ def search_and_learn(topic: str, max_videos: int = 3) -> dict:
     if not query:
         return {"ok": False, "error": "Provide a topic to learn."}
     limit = max(1, min(3, int(max_videos)))
+    progress(f"Searching YouTube for tutorials about {query[:100]}…")
     module_path = Path(__file__).resolve().parents[1] / "music-videos" / "skill.py"
     spec = importlib.util.spec_from_file_location("hina_music_videos", module_path)
     if spec is None or spec.loader is None:
@@ -132,7 +179,8 @@ def search_and_learn(topic: str, max_videos: int = 3) -> dict:
         return {"ok": False, "error": f"YouTube search failed: {type(error).__name__}: {error}"}
     entries = result.get("entries", []) if isinstance(result, dict) else []
     videos = []
-    for entry in entries[:limit] if isinstance(entries, list) else []:
+    selected = entries[:limit] if isinstance(entries, list) else []
+    for index, entry in enumerate(selected, start=1):
         if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
             continue
         video_id = entry["id"]
@@ -140,6 +188,7 @@ def search_and_learn(topic: str, max_videos: int = 3) -> dict:
         channel = str(entry.get("channel") or entry.get("uploader") or "YouTube")[:120]
         url = f"https://www.youtube.com/watch?v={video_id}"
         link(url, label=title, description=channel)
+        progress(f"Reading captions {index}/{len(selected)}: {title[:100]}")
         transcript = get_transcript(video_id)
         videos.append({"video_id": video_id, "title": title, "channel": channel, "url": url, "transcript": transcript})
     takeaways = []

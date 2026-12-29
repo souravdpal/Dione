@@ -3,12 +3,12 @@
 import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { DioneAvatar } from "../brand/DioneAvatar";
-import { AudioLines, Check, Copy, Download, ExternalLink, File as FileIcon, Loader2, Pencil, Play, RotateCcw, Search, Sparkles, User, X } from "lucide-react";
+import { AudioLines, Check, Copy, Download, ExternalLink, File as FileIcon, Loader2, Pencil, Play, RotateCcw, Sparkles, User, X } from "lucide-react";
 import { RichMessageContent } from "./RichMessageContent";
 import { CHAT_MODES, Message, SkillGuiArtifact } from "./types";
 import type { ChatSettings } from "@/interface";
 import { speakText } from "./speech";
-import { extractYouTubeId, isImageUrl, LinkArtifacts } from "./LinkArtifacts";
+import { isImageUrl, LinkArtifacts } from "./LinkArtifacts";
 import { SkillArtifacts } from "./SkillArtifacts";
 import { VisionGallery } from "./VisionGallery";
 import { inferGalleryPresentation, parseGalleryDirective } from "@/lib/ai/vision/presentation";
@@ -135,6 +135,25 @@ function MessageBubbleView({
     };
   }).filter((search) => search.kind !== "images" || search.results.length > 0);
 
+  const imageSearches = visibleSearches.filter((search) => search.kind === "images");
+  const compareImages = Boolean(userPrompt && /\b(?:compare|comparison|vs\.?|versus|side[- ]by[- ]side|one each|one of each)\b/i.test(userPrompt) && imageSearches.length >= 2);
+  const comparisonGallery = compareImages ? (() => {
+    // Separate searches often mean one query per person. Keep one best result
+    // from each query so the comparison doesn't become three images of person A.
+    const selected = imageSearches.map((search) => search.results[0]).filter(Boolean);
+    const results = selected.length >= 2 ? selected : imageSearches.flatMap((search) => search.results).slice(0, 3);
+    const labels: Record<string, string> = {};
+    imageSearches.forEach((search, index) => {
+      const item = selected[index];
+      if (item?.id) labels[item.id] = search.query.replace(/\b(?:images?|photos?|pictures?|pics?|portrait|portraits)\b/gi, "").replace(/\s+/g, " ").trim();
+    });
+    return {
+      search: { ...imageSearches[0], query: imageSearches.map((search) => search.query).join(" · "), results: results.slice(0, 3) },
+      labels,
+      feedbackSearchIds: Object.fromEntries(imageSearches.flatMap((search) => search.results.map((item) => item.id ? [item.id, search.searchId ?? ""] : []))),
+    };
+  })() : null;
+
   const hasMessageCardContent = Boolean(message.content.trim() || message.skillArtifacts?.length);
 
   const handleCopy = async () => {
@@ -151,9 +170,9 @@ function MessageBubbleView({
     setSpeechError("");
     setSpeaking(true);
     try {
-      const source = await speakText(message.content, settings);
-      setSpeechNote(source === "cached" ? "Replayed saved voice" : source === "generated" ? "Saved for next time" : "");
-      if (source !== "device") setTimeout(() => setSpeechNote(""), 2600);
+      const result = await speakText(message.content, settings);
+      setSpeechNote(result.source === "cached" ? "Replayed saved voice" : result.source === "generated" ? "Saved for next time" : result.source === "device-fallback" ? `Speech API failed · device voice used: ${result.warning ?? "check the TTS settings"}` : "");
+      if (result.source !== "device") setTimeout(() => setSpeechNote(""), 2600);
     }
     catch (error) { setSpeechError(error instanceof Error ? error.message : "Speech failed."); }
     finally { setSpeaking(false); }
@@ -439,7 +458,22 @@ function MessageBubbleView({
         )}
 
         {!!visibleSearches.length && visibleSearches.map((search, searchIndex) => (
-          search.kind === "images" ? (
+          comparisonGallery && search.kind === "images"
+            ? search === imageSearches[0] ? (
+              <div key={`images-compare-${message.id}`} className="mt-3">
+                <VisionGallery
+                  search={comparisonGallery.search}
+                  presentation={{ layout: "compare", columns: Math.min(3, comparisonGallery.search.results.length) as 2 | 3, size: "large", captions: "below", limit: 3 }}
+                  comparisonLabels={comparisonGallery.labels}
+                  feedbackSearchIds={comparisonGallery.feedbackSearchIds}
+                  conversationId={conversationId}
+                  initialVisibleCount={3}
+                  externalOpenRequest={externalOpenRequest}
+                  onMoreLikeThis={onVisionFollowup}
+                />
+              </div>
+            ) : null
+            : search.kind === "images" ? (
             <div key={`images-${search.searchId ?? search.query}-${searchIndex}`} className="mt-3">
               <VisionGallery
                 search={search}
@@ -454,23 +488,21 @@ function MessageBubbleView({
               />
             </div>
           ) : (
-            <section key={`web-${search.query}-${searchIndex}`} className="mt-3 overflow-hidden rounded-2xl border border-zinc-200/80 bg-zinc-50/80 dark:border-zinc-800 dark:bg-zinc-900/70" aria-label="Web search results">
-              <div className="flex items-center gap-2 px-3.5 pb-2.5 pt-3 text-xs font-medium text-zinc-700 dark:text-zinc-200 sm:px-4">
-                <Search className="h-4 w-4 text-emerald-500" />
-                <span className="min-w-0 truncate">{`Sources for ${search.query}`}</span>
-                <span className="ml-auto hidden shrink-0 text-[10px] text-zinc-400 sm:inline">{search.provider}</span>
-              </div>
-              <ul className="space-y-2 px-3.5 pb-3 sm:px-4">
+            <details key={`web-${search.query}-${searchIndex}`} className="group mt-2 overflow-hidden rounded-xl border border-zinc-200/70 bg-zinc-50/60 text-xs dark:border-zinc-800 dark:bg-zinc-900/50" aria-label="Web sources">
+              <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-zinc-500 marker:hidden hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200">
+                <span className="font-medium">Sources · {search.results.length}</span>
+                <span className="min-w-0 truncate text-zinc-400 dark:text-zinc-500">{search.query}</span>
+                <span className="ml-auto shrink-0 text-[10px] text-zinc-400 transition-transform group-open:rotate-180" aria-hidden="true">⌄</span>
+              </summary>
+              <ul className="space-y-2 border-t border-zinc-200/70 px-3 py-2.5 dark:border-zinc-800">
                 {search.results.map((result, index) => (
                   <li key={`${result.url}-${index}`} className="text-xs">
-                    {extractYouTubeId(result.url) && <iframe src={`https://www.youtube-nocookie.com/embed/${extractYouTubeId(result.url)}`} title={result.title} loading="lazy" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowFullScreen className="mb-2 aspect-video w-full max-w-lg rounded-lg border-0 bg-black"/>}
                     <a href={result.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-indigo-600 hover:underline dark:text-indigo-300">{result.title}<ExternalLink className="h-3 w-3 shrink-0" /></a>
                     {result.content && <p className="mt-0.5 line-clamp-2 text-zinc-500 dark:text-zinc-400">{result.content}</p>}
-                    <p className="mt-0.5 truncate text-[10px] text-zinc-400">{result.url}</p>
                   </li>
                 ))}
               </ul>
-            </section>
+            </details>
           )
         ))}
 

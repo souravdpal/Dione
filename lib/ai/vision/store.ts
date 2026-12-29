@@ -223,6 +223,17 @@ export function getLatestVisionSearchSession(userId: number, conversationId: str
   return row ? decodeSession(row) : undefined;
 }
 
+export function listVisionSearchSessionsForConversation(userId: number, conversationId: string, limit = 12) {
+  const rows = db().prepare(
+    `SELECT id, user_id, conversation_id, message_id, query, spec_json, results_json, page, has_more, provider, diagnostics_json, created_at
+     FROM vision_search_sessions WHERE user_id = ? AND conversation_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`
+  ).all(userId, conversationId, Math.max(1, Math.min(25, Math.round(limit)))) as SessionRow[];
+  return rows.flatMap((row) => {
+    const decoded = decodeSession(row);
+    return decoded ? [decoded] : [];
+  });
+}
+
 export function listVisionSearchSessions(userId: number, limit = 20) {
   const rows = db().prepare(
     `SELECT id, user_id, conversation_id, message_id, query, spec_json, results_json, page, has_more, provider, diagnostics_json, created_at

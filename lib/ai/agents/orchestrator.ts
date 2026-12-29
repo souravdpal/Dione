@@ -75,7 +75,7 @@ interface RoleConfig {
 
 const ROLE_CONFIG: Record<SubagentRole, RoleConfig> = {
   researcher: {
-    maxSteps: 5,
+    maxSteps: 4,
     timeoutMs: 120_000,
     maxTokens: 1400,
     prompt: "You are a research subagent. Gather current, verifiable facts for your task using the read-only search and page-reading tools. Prefer primary and official sources. Record every URL you rely on exactly as returned by a tool; never invent or reconstruct a URL. Do not mix figures from different tables, years, or metrics.",
@@ -93,7 +93,7 @@ const ROLE_CONFIG: Record<SubagentRole, RoleConfig> = {
     prompt: "You are a UI-builder subagent. Inspect the relevant components, styles, and assets with the read-only tools, then specify the interface change: layout, components, states (loading, empty, error), keyboard and screen-reader access, and the exact markup or styling to add. You cannot edit files; describe the change precisely so the main agent can apply it.",
   },
   verifier: {
-    maxSteps: 5,
+    maxSteps: 4,
     timeoutMs: 120_000,
     maxTokens: 1400,
     prompt: "You are a verification subagent. Check the claim, plan, or change in your task against real evidence from the read-only tools (file contents, diffs, sources). Report what is confirmed, what is contradicted, and what could not be checked. Never assume something works without evidence.",
@@ -111,7 +111,7 @@ const RESULT_CONTRACT = `When you are done, reply with ONLY one JSON object (no 
 Use empty arrays when a field does not apply. Keep findings specific and short (at most 8).`;
 
 const MAX_TASKS = 4;
-const MAX_PARALLEL = 3;
+const MAX_PARALLEL = 2;
 const MAX_TOOL_CALLS_PER_STEP = 3;
 const MAX_TOOL_RESULT_CHARS = 6000;
 const ROLES: readonly SubagentRole[] = ["researcher", "coder", "ui-builder", "verifier", "critic"];
@@ -239,11 +239,15 @@ async function runSubagent(task: SubagentTask, deps: OrchestratorDeps, priorResu
   deps.onEvent({ type: "subagent_spawn", id: task.id, role: task.role, goal: task.goal, maxSteps: config.maxSteps });
   handoff(task.role === "critic" ? `Review ${plural(priorResults.length, "result")} for gaps and contradictions` : task.goal, false);
   let steps = 0;
+  let lastToolLabel = "";
   try {
     for (; steps < config.maxSteps; steps++) {
       const lastStep = steps === config.maxSteps - 1;
       if (lastStep && tools.length) messages.push({ role: "user", content: "This is your final step. Do not call tools; return the JSON result now from what you have." });
-      progress(steps === 0 ? (task.role === "critic" ? "Reading the other results" : "Planning the approach") : lastStep ? "Writing up the result" : "Reading what it found", "running", { step: steps + 1, tool: "" });
+      const phase = steps === 0
+        ? task.role === "critic" ? "Reviewing the workers' findings" : `Starting: ${task.goal}`
+        : lastStep ? "Preparing the handoff" : lastToolLabel ? `Reviewing: ${lastToolLabel}` : "Checking the remaining details";
+      progress(phase, "running", { step: steps + 1, tool: "" });
       const answer = await deps.callModel({ messages, tools: tools.length && !lastStep ? tools : undefined, maxTokens: config.maxTokens }, signal, (message, state) => progress(message, state));
       const calls = answer.tool_calls ?? [];
       if (!calls.length) {
@@ -259,9 +263,13 @@ async function runSubagent(task: SubagentTask, deps: OrchestratorDeps, priorResu
         if (!allowed.has(call.function.name)) {
           content = JSON.stringify({ error: `Tool "${call.function.name}" is not available to the ${task.role} subagent. Available: ${[...allowed].join(", ") || "none"}.` });
         } else {
-          progress("", "running", { tool: call.function.name });
+          lastToolLabel = call.function.name.replace(/^skill_/, "").replace(/_/g, " ");
+          progress(lastToolLabel, "running", { tool: call.function.name });
           try {
-            content = await deps.runTool(call, signal, (label) => progress(label));
+            content = await deps.runTool(call, signal, (label) => {
+              lastToolLabel = label;
+              progress(label);
+            });
           } catch (error) {
             if (signal.aborted) throw error;
             content = JSON.stringify({ error: error instanceof Error ? error.message.slice(0, 300) : "Tool failed." });

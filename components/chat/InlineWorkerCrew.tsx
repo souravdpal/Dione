@@ -1,23 +1,24 @@
 "use client";
 
 import { useEffect, useRef, useState, type ComponentType, type RefObject } from "react";
-import { AlertTriangle, Check, ChevronDown, Code2, Eye, FileCode2, Globe, Palette, Search, ShieldCheck, Terminal, Wrench, X } from "lucide-react";
+import { AlertTriangle, BookOpen, Check, ChevronDown, Code2, Eye, FileCode2, Globe, Palette, Search, ShieldCheck, Terminal, Wrench, X } from "lucide-react";
 import { DioneAvatar, type AvatarState } from "@/components/brand/DioneAvatar";
 import type { ChatActivityFeedItem, ChatSubagentRole, ChatSubagentRun } from "@/interface/chat";
 
 type IconType = ComponentType<{ className?: string; strokeWidth?: number }>;
 
 export const ROLE_META: Record<ChatSubagentRole, { label: string; color: string; Icon: IconType }> = {
-  researcher: { label: "Researcher", color: "#38bdf8", Icon: Search },
-  coder: { label: "Coder", color: "#a78bfa", Icon: Code2 },
-  "ui-builder": { label: "UI builder", color: "#e879f9", Icon: Palette },
-  verifier: { label: "Verifier", color: "#34d399", Icon: ShieldCheck },
-  critic: { label: "Critic", color: "#fbbf24", Icon: Eye },
+  researcher: { label: "Researcher", color: "#80bdd4", Icon: Search },
+  coder: { label: "Coder", color: "#ac9bd3", Icon: Code2 },
+  "ui-builder": { label: "UI builder", color: "#c291d0", Icon: Palette },
+  verifier: { label: "Verifier", color: "#7fb9a5", Icon: ShieldCheck },
+  critic: { label: "Critic", color: "#d2ba7a", Icon: Eye },
 };
 
-export type ToolKind = "command" | "search" | "files" | "tool";
+export type ToolKind = "command" | "learning" | "search" | "files" | "tool";
 export const TOOL_META: Record<ToolKind, { label: string; color: string; Icon: IconType }> = {
   command: { label: "Command", color: "#34d399", Icon: Terminal },
+  learning: { label: "Learning", color: "#fb7185", Icon: BookOpen },
   search: { label: "Search", color: "#38bdf8", Icon: Globe },
   files: { label: "Files", color: "#67e8f9", Icon: FileCode2 },
   tool: { label: "Tool", color: "#a88cff", Icon: Wrench },
@@ -26,6 +27,7 @@ export const TOOL_META: Record<ToolKind, { label: string; color: string; Icon: I
 export function toolKind(entry: Pick<ChatActivityFeedItem, "tool" | "label">): ToolKind {
   const raw = `${entry.tool ?? ""} ${entry.label ?? ""}`.toLowerCase();
   if (/shell|terminal|command|exec|bash|python|run_pc|running on your pc|process/.test(raw)) return "command";
+  if (/youtube|transcript|caption|learning/.test(raw)) return "learning";
   if (/search|web|image|vision|browse|fetch|news|music|video/.test(raw)) return "search";
   if (/file|workspace|read|write|edit|diff|git|folder/.test(raw)) return "files";
   return "tool";
@@ -39,6 +41,16 @@ export function visibleToolEntries(feed: ChatActivityFeedItem[] | undefined) {
 const prettyTool = (name: string) => name.replace(/^skill_/, "").replace(/_/g, " ").replace(/\s+/g, " ").trim();
 const clip = (text: string, max = 90) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
+function workerToolActivity(tool: string) {
+  const name = prettyTool(tool).toLowerCase();
+  if (/youtube|transcript|caption/.test(name)) return "reading YouTube captions";
+  if (/web search|search text|search images|fetch site/.test(name)) return "searching the web";
+  if (/run shell|run command/.test(name)) return "running a workspace command";
+  if (/read file|list file|inspect code/.test(name)) return "checking workspace files";
+  if (/verify|critic/.test(name)) return "checking the result";
+  return `working with ${prettyTool(tool)}`;
+}
+
 function workerDoing(run: ChatSubagentRun) {
   if (run.status === "pending") return "waiting for a free spot";
   if (run.status === "error") return run.error ? `stopped: ${clip(run.error, 70)}` : "didn't finish";
@@ -48,7 +60,7 @@ function workerDoing(run: ChatSubagentRun) {
   }
   if (run.activity === "backoff") return "waiting out a rate limit";
   if (run.activity === "fallback") return "on the fallback model";
-  if (run.tool) return `using ${prettyTool(run.tool)}`;
+  if (run.tool) return workerToolActivity(run.tool);
   const line = (run.progress?.at(-1) ?? "starting").replace(/\.$/, "");
   return line.charAt(0).toLowerCase() + line.slice(1);
 }
@@ -56,14 +68,19 @@ function workerDoing(run: ChatSubagentRun) {
 /** What Dione says about her workers, built only from their real events. */
 export function dioneSays(runs: ChatSubagentRun[], live: boolean, writing: boolean): string {
   const name = (run: ChatSubagentRun) => ROLE_META[run.role]?.label ?? run.role;
+  const uniqueName = (run: ChatSubagentRun) => runs.filter((item) => item.role === run.role).length > 1
+    ? `${name(run)} · ${clip(run.goal, 42)}`
+    : name(run);
   const running = runs.filter((run) => run.status === "running");
   const pending = runs.filter((run) => run.status === "pending");
   if (live && running.length === 0 && pending.length === runs.length) {
-    return `I'm sending out ${runs.map(name).join(", ")}.`;
+    return runs.length > 1 && runs.every((run) => run.role === "researcher")
+      ? `I'm starting one researcher for each subject: ${runs.map((run) => clip(run.goal, 42)).join("; ")}.`
+      : `I'm starting ${runs.map(uniqueName).join(", ")}.`;
   }
   if (live && running.length) {
-    const lines = running.map((run) => `${name(run)} is ${workerDoing(run)}`);
-    const wait = pending.length ? ` ${pending.map(name).join(" and ")} ${pending.length === 1 ? "goes" : "go"} next.` : "";
+    const lines = running.map((run) => `${uniqueName(run)} is ${workerDoing(run)}`);
+    const wait = pending.length ? ` ${pending.map(uniqueName).join(" and ")} ${pending.length === 1 ? "is" : "are"} next.` : "";
     return `${lines.join(". ")}.${wait}`;
   }
   if (live) return writing ? "They're back. I'm writing the answer from what they found." : "They're back. I'm reading what they found.";
@@ -144,41 +161,30 @@ function WorkerLane({ run, index, live, now, hub }: { run: ChatSubagentRun; inde
     >
       <span aria-hidden="true" className={`worker-branch ${running ? "worker-branch-live" : ""}`} />
       {live && run.status === "done" && <span aria-hidden="true" ref={aimAtHub} className="worker-handoff-orb" />}
-      <div className={`worker-card rounded-xl border bg-white/70 dark:bg-[#12111b]/80 ${running ? "worker-card-live border-[color:var(--c)]/30" : run.status === "error" ? "border-rose-400/25" : run.status === "done" ? "border-emerald-400/20" : "border-black/[.06] dark:border-white/[.06]"}`}>
+      <div className={`worker-card rounded-xl border bg-white/70 dark:bg-[#12111b]/80 ${running ? "worker-card-live border-[color:var(--c)]/20" : run.status === "error" ? "border-rose-400/20" : "border-black/[.06] dark:border-white/[.06]"}`}>
         <button
           type="button"
           onClick={() => hasDetails && setOpen((value) => !value)}
           aria-expanded={hasDetails ? open : undefined}
           className={`flex w-full min-w-0 items-start gap-2.5 px-2.5 pb-2 pt-2 text-left ${hasDetails ? "cursor-pointer" : "cursor-default"}`}
         >
-          <span className="worker-orb relative mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full" style={{ color, backgroundColor: `${color}1a`, boxShadow: `inset 0 0 0 1px ${color}55` }}>
-            {running && <span aria-hidden="true" className="worker-orb-ring absolute -inset-[3px] rounded-full" />}
-            <meta.Icon className="relative h-4 w-4" strokeWidth={1.9} />
-            {run.status === "done" && (
-              <span className="worker-done-badge absolute -bottom-1 -right-1 grid h-3.5 w-3.5 place-items-center rounded-full bg-emerald-400 text-emerald-950 ring-2 ring-white dark:ring-[#12111b]">
-                <Check className="h-2.5 w-2.5" strokeWidth={3.2} />
-              </span>
-            )}
-            {run.status === "error" && (
-              <span className="absolute -bottom-1 -right-1 grid h-3.5 w-3.5 place-items-center rounded-full bg-rose-400 text-rose-950 ring-2 ring-white dark:ring-[#12111b]">
-                <X className="h-2.5 w-2.5" strokeWidth={3.2} />
-              </span>
-            )}
+          <span className="worker-agent-orb relative mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg" style={{ color, backgroundColor: `${color}12` }}>
+            <meta.Icon className="relative h-4 w-4" strokeWidth={1.8} />
           </span>
           <span className="min-w-0 flex-1">
             <span className="flex min-w-0 items-center gap-2">
-              <span className="text-[12px] font-semibold" style={{ color }}>{meta.label}</span>
-              <span className={`text-[10.5px] font-medium ${state.tone}`}>{run.status === "done" ? <span className="worker-done-chip inline-flex items-center gap-0.5">Done <Check className="h-3 w-3" strokeWidth={2.6} /></span> : state.text}</span>
+              <span className="text-[14px] font-semibold tracking-tight" style={{ color }}>{meta.label}</span>
+              <span className={`text-[11.5px] font-medium ${state.tone}`}>{state.text}</span>
               {run.confidence && run.status === "done" && <span className="text-[10px] text-zinc-500">{run.confidence} confidence</span>}
               <span className="ml-auto shrink-0 tabular-nums text-[10.5px] text-zinc-500">{elapsed ? seconds(elapsed) : ""}</span>
               {hasDetails && <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-zinc-500 transition-transform ${open ? "rotate-180" : ""}`} />}
             </span>
-            <span className="mt-0.5 block truncate text-[11.5px] text-zinc-600 dark:text-zinc-400" title={run.goal}>{run.goal}</span>
-            <span className="mt-1 flex min-w-0 items-center gap-1.5 text-[11px]">
+            <span className="mt-0.5 block truncate text-[12.5px] text-zinc-600 dark:text-zinc-400" title={run.goal}>{run.goal}</span>
+            <span className="mt-1.5 flex min-w-0 items-center gap-1.5 text-[12.5px]">
               {running && run.tool && (
-                <span className="worker-tool-pill inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-px font-mono text-[10px]" style={{ color, backgroundColor: `${color}17` }}>
-                  <span className="worker-tool-dot h-1.5 w-1.5 rounded-full" style={{ backgroundColor: color }} />
-                  {prettyTool(run.tool)}
+                <span className="worker-tool-pill inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-1 font-medium text-[11px]" style={{ color, backgroundColor: `${color}17` }}>
+                  <meta.Icon className="h-3.5 w-3.5" strokeWidth={2.2} />
+                  {workerToolActivity(run.tool)}
                 </span>
               )}
               <span key={line} className={`min-w-0 truncate ${running ? "worker-line-in text-zinc-700 dark:text-zinc-300" : run.status === "error" ? "text-rose-600 dark:text-rose-300/90" : "text-zinc-500"}`}>
@@ -188,7 +194,7 @@ function WorkerLane({ run, index, live, now, hub }: { run: ChatSubagentRun; inde
             </span>
           </span>
         </button>
-        <span aria-hidden="true" className="worker-progress mx-2.5 mb-2 block h-[3px] overflow-hidden rounded-full bg-black/[.05] dark:bg-white/[.06]">
+        <span aria-hidden="true" className="worker-progress mx-3 mb-2 block h-[2px] overflow-hidden rounded-full bg-black/[.05] dark:bg-white/[.06]">
           <span className={`worker-progress-fill block h-full rounded-full ${running && !run.maxSteps ? "worker-progress-indeterminate" : ""}`} style={{ transform: `scaleX(${running && !run.maxSteps ? 1 : runFraction(run)})`, backgroundColor: color }} />
         </span>
         {open && hasDetails && (
@@ -220,12 +226,22 @@ function WorkerStage({ messageId, runs, live, writing, defaultOpen, onOpenAction
   const [openOverride, setOpenOverride] = useState<boolean | null>(null);
   const open = openOverride ?? (live || defaultOpen);
   const hub = useRef<HTMLSpanElement | null>(null);
+  const hubButton = useRef<HTMLButtonElement | null>(null);
+  const speechBubble = useRef<HTMLSpanElement | null>(null);
   const running = runs.filter((run) => run.status === "running").length;
   const queued = runs.filter((run) => run.status === "pending").length;
   const done = runs.filter((run) => run.status === "done");
   const failed = runs.filter((run) => run.status === "error").length;
   const now = useTicker(live && running > 0);
   const total = runs.reduce((max, run) => Math.max(max, run.elapsedMs ?? 0), 0);
+
+  useEffect(() => {
+    if (!live || !hubButton.current || !speechBubble.current) return;
+    const source = hubButton.current.getBoundingClientRect();
+    const target = speechBubble.current.getBoundingClientRect();
+    hubButton.current.style.setProperty("--touch-x", `${target.left - source.left - source.width / 2 + 8}px`);
+    hubButton.current.style.setProperty("--touch-y", `${target.top + Math.min(18, target.height / 2) - source.top - source.height / 2}px`);
+  }, [live, messageId, runs.length]);
 
   const speech = dioneSays(runs, live, writing);
   const hubState: AvatarState = running || (queued && live) ? "tool" : live ? (writing ? "streaming" : "thinking") : failed ? "idle" : "happy";
@@ -237,9 +253,10 @@ function WorkerStage({ messageId, runs, live, writing, defaultOpen, onOpenAction
         return (
           <span
             key={run.id}
-            className={`inline-flex items-center gap-1 rounded-full px-1.5 py-px text-[10px] font-medium ${settled && live ? "worker-chip-pop" : ""}`}
+            className={`inline-flex items-center gap-1.5 rounded-full px-2 py-1 text-[11px] font-medium ${settled && live ? "worker-chip-pop" : ""}`}
             style={{ color: run.status === "error" ? "#fb7185" : meta.color, backgroundColor: `${run.status === "error" ? "#fb7185" : meta.color}${settled ? "22" : "10"}`, opacity: run.status === "pending" ? 0.55 : 1 }}
           >
+            <meta.Icon className="h-3.5 w-3.5" strokeWidth={2.1} />
             {meta.label}
             {run.status === "done" && <Check className="h-2.5 w-2.5" strokeWidth={3} />}
             {run.status === "error" && <X className="h-2.5 w-2.5" strokeWidth={3} />}
@@ -253,10 +270,11 @@ function WorkerStage({ messageId, runs, live, writing, defaultOpen, onOpenAction
   );
 
   return (
-    <section id={`dione-stage-${messageId}`} aria-label="Dione's workers" className="worker-stage relative mb-3 max-w-[660px] scroll-mt-24">
+    <section id={`dione-stage-${messageId}`} aria-label="Dione and her workers" aria-live="polite" className="worker-stage relative mb-3 max-w-[660px] scroll-mt-24">
       <div className="flex w-full min-w-0 items-start gap-2.5">
         <button
           type="button"
+          ref={hubButton}
           onClick={() => (onOpenActions ? onOpenActions() : setOpenOverride(!open))}
           aria-label={onOpenActions ? "Open Dione's actions" : open ? "Hide the workers" : "Show the workers"}
           className={`worker-hub relative mt-0.5 grid h-12 w-12 shrink-0 place-items-center rounded-full ${live ? "worker-hub-arrive" : ""}`}
@@ -272,9 +290,9 @@ function WorkerStage({ messageId, runs, live, writing, defaultOpen, onOpenAction
           aria-expanded={open}
           className="min-w-0 flex-1 rounded-xl text-left"
         >
-          <span className="worker-speech relative block rounded-2xl rounded-tl-md border border-violet-300/20 bg-violet-500/[.06] px-3 py-2">
-            <span className="block text-[11px] font-semibold text-violet-200">Dione</span>
-            <span key={speech} className="worker-line-in mt-0.5 block text-[12.5px] leading-snug text-zinc-700 dark:text-zinc-100">{speech}</span>
+            <span ref={speechBubble} className={`worker-speech relative block rounded-2xl rounded-tl-md border border-violet-300/20 bg-violet-500/[.06] px-3 py-2 ${live ? "worker-speech-spawn" : ""}`}>
+            <span className="block text-[11px] font-semibold text-violet-200">Dione · {runs.length} agent {runs.length === 1 ? "lane" : "lanes"}</span>
+            <span key={speech} className="worker-line-in mt-0.5 block text-[14px] leading-snug text-zinc-700 dark:text-zinc-100">{speech}</span>
           </span>
           {roster}
         </button>
@@ -311,34 +329,41 @@ function ToolRuns({ entries, live }: { entries: ChatActivityFeedItem[]; live: bo
   const now = useTicker(live && runningEntries.length > 0);
   const failed = entries.filter((entry) => entry.status === "error").length;
   const rows = compact(entries);
+  const repeats = entries.length - rows.length;
   const showList = expanded || (live && runningEntries.length > 0);
   const listed = expanded ? rows.slice(-10) : rows.filter(({ entry }) => entry.status === "running").slice(-3);
   const totalMs = entries.reduce((sum, entry) => sum + (entry.elapsedMs ?? 0), 0);
   const current = runningEntries.at(-1);
+  const currentKind = current ? toolKind(current) : null;
+  const currentMeta = currentKind ? TOOL_META[currentKind] : null;
+  const actionText = currentKind === "command" ? "is running a command"
+    : currentKind === "learning" ? "is learning from YouTube"
+      : currentKind === "search" ? "is searching the web"
+        : currentKind === "files" ? "is checking files"
+          : "is working";
+  const ActiveIcon = currentMeta?.Icon;
 
   return (
-    <section aria-label="Dione's tool runs" aria-live="polite" className="mb-2.5 max-w-[660px]">
+    <section aria-label="Dione's live work" aria-live="polite" className="mb-2.5 max-w-[660px]">
       <button
         type="button"
         onClick={() => setExpanded((value) => !value)}
         aria-expanded={showList}
-        className={`inline-flex max-w-full items-center gap-2 rounded-xl border px-2.5 py-1.5 text-left text-[11.5px] transition-colors ${current && live ? "tool-runs-live border-violet-400/25 bg-violet-500/[.05]" : "border-black/[.06] bg-black/[.02] hover:bg-black/[.04] dark:border-white/[.06] dark:bg-white/[.02] dark:hover:bg-white/[.04]"}`}
+        className={`inline-flex w-full max-w-[620px] items-center gap-3 rounded-2xl border px-3 py-2.5 text-left transition-colors ${current && live ? "tool-runs-live border-violet-400/25 bg-violet-500/[.05]" : "border-black/[.06] bg-black/[.02] hover:bg-black/[.04] dark:border-white/[.06] dark:bg-white/[.02] dark:hover:bg-white/[.04]"}`}
       >
-        <span className="flex -space-x-1.5" aria-hidden="true">
-          {[...new Set(entries.map(toolKind))].slice(0, 3).map((kind) => {
-            const meta = TOOL_META[kind];
-            return (
-              <span key={kind} className="grid h-5 w-5 place-items-center rounded-full ring-2 ring-zinc-50 dark:ring-[#07070c]" style={{ color: meta.color, backgroundColor: `${meta.color}22` }}>
-                <meta.Icon className="h-3 w-3" strokeWidth={2} />
-              </span>
-            );
-          })}
+        <span className="relative grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-white/[.06] bg-white/[.03]">
+          <DioneAvatar state={current && live ? "tool" : "happy"} size={25} animated={Boolean(current && live)} alive={false} />
+          {ActiveIcon && current && live && <span className="absolute -bottom-1 -right-1 grid h-4 w-4 place-items-center rounded-full ring-1 ring-[#0b0a11]" style={{ color: currentMeta?.color, backgroundColor: `${currentMeta?.color}24` }}><ActiveIcon className="h-2.5 w-2.5" strokeWidth={2} /></span>}
         </span>
         {current && live ? (
-          <span className="min-w-0 truncate text-zinc-700 dark:text-zinc-200"><span className="thinking-shimmer font-medium">{TOOL_META[toolKind(current)].label === "Command" ? "Running" : "Working"}</span> · {current.label}</span>
+          <span className="min-w-0 flex-1">
+            <span className="flex items-center gap-2 text-[13px] font-semibold text-zinc-800 dark:text-zinc-100"><span className="thinking-shimmer">Dione {actionText}</span><span className="worker-tool-dot inline-block h-1.5 w-1.5 rounded-full bg-violet-300" /></span>
+            <span className="mt-0.5 block truncate text-[12.5px] text-zinc-600 dark:text-zinc-300">{current.label}</span>
+          </span>
         ) : (
-          <span className="min-w-0 truncate text-zinc-600 dark:text-zinc-300">
-            <span className="font-medium text-zinc-800 dark:text-zinc-100">Work log</span> · {entries.length} {entries.length === 1 ? "step" : "steps"}{totalMs >= 1000 ? ` · ${seconds(totalMs)}` : ""}{failed ? <span className="text-rose-500 dark:text-rose-300"> · {failed} failed</span> : null}
+          <span className="min-w-0 flex-1">
+            <span className="block text-[13px] font-semibold text-zinc-800 dark:text-zinc-100">Dione&apos;s tool activity</span>
+            <span className="mt-0.5 block truncate text-[12px] text-zinc-600 dark:text-zinc-300">{rows.length} {rows.length === 1 ? "action group" : "action groups"}{repeats ? ` · ${repeats} repeats` : ""}{totalMs >= 1000 ? ` · ${seconds(totalMs)}` : ""}{failed ? <span className="text-rose-500 dark:text-rose-300"> · {failed} failed</span> : null}</span>
           </span>
         )}
         <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-zinc-500 transition-transform ${showList ? "rotate-180" : ""}`} />
@@ -352,9 +377,9 @@ function ToolRuns({ entries, live }: { entries: ChatActivityFeedItem[]; live: bo
             const error = entry.status === "error";
             const ms = entry.elapsedMs ?? (running && entry.startedAt && now ? now - entry.startedAt : 0);
             return (
-              <li key={entry.id} className={`tool-row relative flex min-w-0 items-center gap-2 overflow-hidden rounded-lg px-2 py-1 text-[11.5px] ${running && live ? "tool-row-live bg-white/60 dark:bg-white/[.03]" : ""}`} style={{ ["--c" as string]: error ? "#fb7185" : meta.color }}>
-                <span className={`tool-icon relative grid h-5 w-5 shrink-0 place-items-center rounded-md ${running && live ? `tool-icon-${kind}` : ""}`} style={{ color: error ? "#fb7185" : meta.color, backgroundColor: `${error ? "#fb7185" : meta.color}1c` }}>
-                  {error ? <X className="h-3 w-3" strokeWidth={2.6} /> : !running ? <Check className="h-3 w-3" strokeWidth={2.6} /> : <meta.Icon className="h-3 w-3" strokeWidth={2.2} />}
+              <li key={entry.id} className={`tool-row relative flex min-w-0 items-center gap-2.5 overflow-hidden rounded-xl px-2.5 py-2 text-[12.5px] ${running && live ? "tool-row-live bg-white/60 dark:bg-white/[.03]" : ""}`} style={{ ["--c" as string]: error ? "#fb7185" : meta.color }}>
+                <span className={`tool-icon relative grid h-7 w-7 shrink-0 place-items-center rounded-lg ${running && live ? `tool-icon-${kind}` : ""}`} style={{ color: error ? "#fb7185" : meta.color, backgroundColor: `${error ? "#fb7185" : meta.color}1c` }}>
+                  {error ? <X className="h-4 w-4" strokeWidth={2.6} /> : !running ? <Check className="h-4 w-4" strokeWidth={2.6} /> : <meta.Icon className="h-4 w-4" strokeWidth={2.2} />}
                 </span>
                 <span className={`min-w-0 flex-1 truncate ${error ? "text-rose-600 dark:text-rose-300" : running ? "text-zinc-800 dark:text-zinc-100" : "text-zinc-500 dark:text-zinc-400"}`}>{entry.label}</span>
                 {count > 1 && <span className="shrink-0 text-[10px] tabular-nums text-zinc-500">×{count}</span>}
